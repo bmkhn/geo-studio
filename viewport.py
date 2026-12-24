@@ -1,3 +1,5 @@
+import base64
+
 """North-up Web Mercator viewport. Metric editing lives in studio_core."""
 
 import gzip
@@ -78,6 +80,16 @@ def scale_bar(p, rect, metres, u=1):
     p.fillRect(QRectF(x + w / 2, y, w / 2, 4 * u), QColor(TEAL))
 
 
+SAT = "ESA WorldCover 2021 · Sentinel-2 · CC BY 4.0"
+
+
+def tile_url(key):
+    if key.startswith("sat_"):
+        z, x, y = key[4:-4].split("_")
+        return f"https://wmts.terrascope.be/?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=esa-worldcover-s2rgbnir-10m-2021-v2_tcc&STYLE=default&FORMAT=image/png&TILEMATRIXSET=EPSG:3857&TIME=2021-01-01&TILEMATRIX={z}&TILECOL={x}&TILEROW={y}"
+    return "https://tile.openstreetmap.org/" + key.replace("_", "/")
+
+
 class Tiles:
     def __init__(self, view):
         self.view = view
@@ -121,14 +133,12 @@ class Tiles:
                 or self.failed.get(key, 0) > time.time()
             ):
                 continue
-            req = QNetworkRequest(
-                QUrl("https://tile.openstreetmap.org/" + key.replace("_", "/"))
-            )
+            req = QNetworkRequest(QUrl(tile_url(key)))
             req.setRawHeader(
                 b"User-Agent",
                 b"GeoStudio/0.1 (+https://github.com/bmkhn/geo-studio)",
             )
-            req.setTransferTimeout(12000)
+            req.setTransferTimeout(24000 if key.startswith("sat_") else 12000)
             self.pending.add(key)
             reply = self.net.get(req)
             reply.finished.connect(lambda k=key, r=reply: self.complete(k, r))
@@ -161,6 +171,9 @@ class Map(QWidget):
         self.zoom = 6.0
         self.tiles = Tiles(self)
         self.online = True
+        self.satellite = False
+        self.sketch = None
+        self.images = {}
         self.grid = False
         self.compare = False
         self.items = []
@@ -255,6 +268,9 @@ class Map(QWidget):
         off = self.middle() - self.at * s
         return QTransform(s, 0, 0, s, off.x(), off.y())
 
+    def credit(self):
+        return SAT if self.satellite else CREDIT if self.online else LAND
+
     def background(self, p, region, sheet):
         tr = self.projection()
         extent = tr.inverted()[0].mapRect(region)
@@ -268,8 +284,10 @@ class Map(QWidget):
         if sheet and not QRectF(0, 0, 1, 1).contains(extent):
             self.missing = True
         keys = set()
-        if self.online:
-            z = min(19, int(self.zoom))
+        if self.satellite and self.zoom < 8:
+            self.missing = True
+        elif self.online:
+            z = min(14 if self.satellite else 19, int(self.zoom))
             n = 2**z
             for i in range(
                 max(0, int(extent.left() * n)), min(n, math.ceil(extent.right() * n))
@@ -278,7 +296,7 @@ class Map(QWidget):
                     max(0, int(extent.top() * n)),
                     min(n, math.ceil(extent.bottom() * n)),
                 ):
-                    key = f"{z}_{i}_{j}.png"
+                    key = ("sat_" if self.satellite else "") + f"{z}_{i}_{j}.png"
                     keys.add(key)
                     pix = self.tiles.get(key)
                     if pix:
@@ -314,6 +332,24 @@ class Map(QWidget):
             path.addPolygon(poly)
             if s.kind == "POLYGON":
                 path.closeSubpath()
+        if s.image and not original and len(poly) == 4:
+            if s.image not in self.images:
+                pix = QPixmap()
+                pix.loadFromData(base64.b64decode(s.image))
+                self.images[s.image] = pix
+            pix = self.images[s.image]
+            unit = QPolygonF(
+                [QPointF(0, 0), QPointF(1, 0), QPointF(1, 1), QPointF(0, 1)]
+            )
+            tr = QTransform()
+            if QTransform.quadToQuad(unit, poly, tr):
+                p.save()
+                p.setTransform(tr, True)
+                p.setOpacity(0.83)
+                p.drawPixmap(QRectF(0, 0, 1, 1), pix, QRectF(pix.rect()))
+                p.restore()
+            if not selected:
+                return path
         color = QColor("#526473" if original else s.color)
         fill = QColor(color)
         fill.setAlpha(
@@ -346,7 +382,9 @@ class Map(QWidget):
             p.setPen(QPen(QColor("#146ef0"), 1.6))
             for point in poly:
                 p.drawEllipse(point, 3.5, 3.5)
-        if s.kind == "TEXT" and not original:
+        if (
+            s.kind == "TEXT" or (s.kind == "POINT" and s.source == "Map drawings")
+        ) and not original:
             badge(p, poly[0].x() + 7, poly[0].y() - 14, s.name)
         return path
 
@@ -370,6 +408,8 @@ class Map(QWidget):
             if not sheet and not s.locked:
                 self.hits[i] = path
         if not sheet:
+            if self.sketch:
+                self.sketch.paint(p)
             for s in self.preview:
                 self.shape(p, s, s.pts, True)
         p.restore()
@@ -404,7 +444,7 @@ class Map(QWidget):
             )
         scale_bar(p, QRectF(self.rect()), self.metres(self.middle()))
         p.setFont(font(11))
-        credit = CREDIT if self.online else LAND
+        credit = self.credit()
         w = p.fontMetrics().horizontalAdvance(credit) + 10
         p.fillRect(
             QRectF(self.width() - w, self.height() - 19, w, 19),
@@ -417,12 +457,16 @@ class Map(QWidget):
                 p,
                 12,
                 12,
-                "Street tiles loading or unavailable · regional fallback",
+                "Zoom in to level 8 for satellite"
+                if self.satellite and self.zoom < 8
+                else "Tiles loading or unavailable · regional fallback",
                 INK,
                 "white",
             )
         elif not self.online:
             badge(p, 12, 12, "Regional outlines · no street detail")
+        if self.satellite and not self.missing:
+            badge(p, 12, 12, "2021 · 10 m · Gaps use regional outlines")
         if self.preview:
             badge(p, 12, 48, "Preview only · verify placement", TEAL, "white")
         p.end()
@@ -453,6 +497,10 @@ class Map(QWidget):
                 self.drag = "size"
             elif self.frame.contains(pos):
                 self.drag = "frame"
+            return
+        if self.sketch and self.sketch.mode:
+            self.drag = None
+            self.sketch.click(pos)
             return
         i = self.hit(pos)
         if i is None:

@@ -13,7 +13,7 @@ Read SPEC.md as the authoritative requirements. README.md covers setup, use, ext
 
 Native PySide6 Widgets avoids a bundled browser and server. Python 3.14 x64, PySide6 Essentials 6.12.1, pyproj 3.8, ezdxf 1.4.5 and defusedxml 0.7.1 tested. Raw XYZ and baseline vertices remain separate from edited double-precision WGS 84 vertices. PROJ uses XY order with ballpark operations disabled. Adjustments use a local azimuthal equidistant plane around the selection extent centre. Web Mercator is for display. Background workers handle file conversion. Candidate switches, workspace I/O and edits still run on the UI thread.
 
-DWG depends on the installed console and its licence. CAD re-export builds a new model with the supported subset. No Xref resolution or original block preservation. Multiple KML folders use slash-delimited paths. Imports of the same source path share an explorer branch. Basic validation only. Units overrides do not recompute curve sampling. No automatic CRS reassignment after edits. Offline land is generalized and excludes interior water. Street coverage depends on provider availability. No verified satellite provider with suitable export rights has been integrated.
+DWG depends on the installed console and its licence. CAD re-export builds a new model with the supported subset. No Xref resolution or original block preservation. Multiple KML folders use slash-delimited paths. Imports of the same source path share an explorer branch. Basic validation only. Units overrides do not recompute curve sampling. No automatic CRS reassignment after edits. Offline land is generalized and excludes interior water. Street coverage depends on provider availability. ESA WorldCover 2021 satellite tiles via Terrascope, 10 m resolution with regional fallback in gaps. Six live Manila tiles loaded and a satellite sheet rendered. See README for attribution.
 
 ## Validation
 
@@ -26,5 +26,7 @@ DWG depends on the installed console and its licence. CAD re-export builds a new
 
 1. Test representative real drawings and independent PRS92/Luzon control, KML display in Earth Pro, blocks, holes, elevation and unit overrides. Improve cached drawing and drag performance.
 2. Add snapping, reference alignment, vertex editing, groups, advanced selection, custom grids and explicit reassignment with edit safeguards.
-3. Evaluate satellite and hybrid providers, then extend sheet layout, annotations, legends, custom dimensions and PDF. Add autosave, batch tools, cancellation and packaging with dependency licence review.
+3. Evaluate higher-resolution satellite and hybrid providers, then extend sheet layout, annotations, legends, custom dimensions and PDF. Add autosave, batch tools, cancellation and packaging with dependency licence review.
 Final verification passed Ruff, pip check and the native entry-point smoke test. Worker and per-entity CAD exceptions are reported separately.
+
+Drawing update · Run .venv\Scripts\python smoke_drawing.py. Passed placemark, polygon, path, two-corner embedded image, distance, flat folder moves, collapsed checkbox state, capture fit and workspace reopening. Folder organization is workspace-only. No nested custom folders, image georeferencing or vector image export.

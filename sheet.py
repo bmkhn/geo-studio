@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from studio_core import atomic
-from viewport import CREDIT, INK, LAND, TEAL, font, scale_bar
+from viewport import INK, TEAL, font, scale_bar
 from widgets import button, combo, label, panel, row
 
 SIZES = [
@@ -54,7 +54,7 @@ def render(m, w, h, fields, only):
         p.restore()
         if m.missing:
             raise ValueError(
-                "Coverage incomplete. Keep the frame inside map bounds. Wait for street tiles or use offline outlines."
+                "Coverage incomplete. Keep the frame inside map bounds. Wait for map tiles or use offline outlines."
             )
         if not m.online and not m.loaded:
             raise ValueError("Wait for regional outlines to load.")
@@ -78,9 +78,19 @@ def render(m, w, h, fields, only):
             )
         p.restore()
         p.setFont(font(11 * u))
-        source = CREDIT if m.online else LAND
-        width = p.fontMetrics().horizontalAdvance(source) + 16 * u
-        credit = QRectF(mw - width, h - 22 * u, width, 22 * u)
+        source = m.credit()
+        if m.satellite:
+            source = (
+                "© ESA WorldCover project 2021 / Contains modified Copernicus\n"
+                "Sentinel data (2021) processed by ESA WorldCover consortium\n"
+                "CC BY 4.0 · Regional fallback: Natural Earth"
+            )
+        width = (
+            max(p.fontMetrics().horizontalAdvance(line) for line in source.splitlines())
+            + 16 * u
+        )
+        ch = (52 if m.satellite else 22) * u
+        credit = QRectF(mw - width, h - ch, width, ch)
         p.fillRect(credit, Qt.white)
         p.setPen(QColor(INK))
         p.drawText(credit, Qt.AlignCenter, source)
@@ -168,7 +178,7 @@ def compose(win, w, h, only):
                 )
             )
             warn.setText(
-                "Raster streets retain the original screen detail."
+                "Raster tiles retain the original screen detail."
                 if m.online
                 else "Regional coastlines only. No street detail."
             )
@@ -250,10 +260,10 @@ def capture_panel(win):
     only = QCheckBox("Selected objects only")
     only.setEnabled(bool(m.selected))
     b.addWidget(only)
-    offline = QCheckBox("Offline regional outlines")
-    offline.setChecked(not m.online)
-    offline.toggled.connect(lambda val: win.back.setCurrentIndex(int(val)))
-    b.addWidget(offline)
+    backdrop = combo([(win.back.itemText(i), i) for i in range(win.back.count())])
+    backdrop.setCurrentIndex(win.back.currentIndex())
+    backdrop.currentIndexChanged.connect(win.back.setCurrentIndex)
+    b.addWidget(backdrop)
 
     def frame():
         w, h = SIZES[sizes.currentIndex()]
@@ -263,14 +273,15 @@ def capture_panel(win):
     sizes.currentIndexChanged.connect(frame)
     QTimer.singleShot(0, frame)
 
-    def fit():
-        items = win.chosen() if m.selected else [s for s in m.items if s.visible]
-        if items:
-            m.fit(items)
-
-    centre = button("Fit selection" if m.selected else "Fit visible", fit)
-    centre.setEnabled(bool([s for s in m.items if s.visible]))
+    centre = button("Fit selected geometry", win.fit_selected)
+    centre.setEnabled(bool(m.selected))
+    centre.setToolTip(
+        "Select objects before opening Vicinity map"
+        if not m.selected
+        else "Centre the capture frame on the selection"
+    )
     b.addWidget(centre)
+    b.addWidget(button("Fit visible geometry", win.fit))
 
     def confirm():
         if only.isChecked() and not m.selected:

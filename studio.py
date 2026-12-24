@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 
 import dwg
 import studio_core as core
+from sketch import Sketch
 from viewport import Map, degrees, world
 from widgets import button, combo, icon, label, number, panel, row, theme
 
@@ -78,6 +79,8 @@ class Studio(QMainWindow):
         self.settings = QSettings()
         self.dark = self.settings.value("night", False, type=bool)
         theme(self.dark)
+        self.folders = []
+        self.expanded = {}
         self.past = []
         self.future = []
         self.queue = []
@@ -111,8 +114,12 @@ class Studio(QMainWindow):
         self.filter = QLineEdit()
         self.filter.setPlaceholderText("Filter files, layers or objects")
         l.addWidget(self.filter)
+        l.addLayout(
+            row(button("+ Folder", self.add_folder), button("Move to…", self.to_folder))
+        )
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
+        self.tree.setExpandsOnDoubleClick(False)
         self.tree.setIndentation(14)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.itemSelectionChanged.connect(self.tree_selection)
@@ -188,11 +195,17 @@ class Studio(QMainWindow):
         p.addWidget(self.edit)
         p.addWidget(label("MAP VIEW", "section"))
         self.back = combo(
-            [("Street  ·  OpenStreetMap", True), ("Offline  ·  Natural Earth", False)]
+            [
+                ("Street  ·  OpenStreetMap", True),
+                ("Offline  ·  Natural Earth", False),
+                ("Satellite · Sentinel-2", "sat"),
+            ]
         )
         self.back.setCurrentIndex(0 if self.map.online else 1)
         self.back.currentIndexChanged.connect(self.basemap)
         p.addWidget(self.back)
+        if self.settings.value("satellite", False, type=bool):
+            self.back.setCurrentIndex(2)
         self.go = QLineEdit()
         self.go.setPlaceholderText("Latitude, longitude")
         self.go.returnPressed.connect(self.locate)
@@ -213,6 +226,7 @@ class Studio(QMainWindow):
             )
         )
         self.toolbar()
+        self.sketch = Sketch(self)
         self.status = label("")
         self.coords = label("Latitude, longitude")
         self.mode = label("Select")
@@ -319,6 +333,10 @@ class Studio(QMainWindow):
         fn()
 
     def escape(self):
+        if self.sketch.mode:
+            self.sketch.stop()
+            self.say("Drawing cancelled")
+            return
         self.map.cancel()
         self.map.selected.clear()
         self.sync()
@@ -344,7 +362,11 @@ class Studio(QMainWindow):
         self.map.update()
 
     def basemap(self):
-        self.option("online", self.back.currentData())
+        self.map.satellite = self.back.currentData() == "sat"
+        self.settings.setValue("satellite", self.map.satellite)
+        if self.map.satellite:
+            self.map.zoom = max(8, self.map.zoom)
+        self.option("online", bool(self.back.currentData()))
         self.settings.setValue("online", self.map.online)
 
     def locate(self):
@@ -366,6 +388,7 @@ class Studio(QMainWindow):
         self.map.fit(self.chosen())
 
     def set_move(self, value):
+        self.sketch.stop()
         if value and not self.map.items:
             return
         self.map.move_mode = value
@@ -387,8 +410,40 @@ class Studio(QMainWindow):
         }
         self.sync()
 
+    def add_folder(self):
+        name, ok = QInputDialog.getText(self, "Add folder", "Folder name")
+        name = name.strip()
+        if not ok or not name:
+            return
+        if name in self.folders:
+            return self.fail("Choose a unique folder name.")
+        self.record()
+        self.folders.append(name)
+        self.rebuild()
+        self.say("Folder created · select objects and use Move to…")
+
+    def to_folder(self):
+        if not self.chosen():
+            return self.fail("Select unlocked, visible objects first.")
+        if not self.folders:
+            return self.fail("Create a folder with + Folder first.")
+        name, ok = QInputDialog.getItem(
+            self,
+            "Move objects",
+            "Destination",
+            ["Original file and layer", *self.folders],
+            0,
+            False,
+        )
+        if ok:
+            self.batch("folder", name if name in self.folders else "")
+
     def snapshot(self):
-        return ([replace(s) for s in self.map.items], self.map.selected.copy())
+        return (
+            [replace(s) for s in self.map.items],
+            self.map.selected.copy(),
+            self.folders.copy(),
+        )
 
     def record(self):
         self.past = (self.past + [self.snapshot()])[-40:]
@@ -399,25 +454,37 @@ class Studio(QMainWindow):
         a, b = (self.future, self.past) if forward else (self.past, self.future)
         if a:
             b.append(self.snapshot())
-            self.map.items, self.map.selected = a.pop()
+            self.map.items, self.map.selected, self.folders = a.pop()
             self.rebuild()
             self.say("Redone" if forward else "Undone")
 
     def rebuild(self):
         with QSignalBlocker(self.tree):
+            scroll = self.tree.verticalScrollBar().value()
+            for key, node in getattr(self, "branches", {}).items():
+                self.expanded[key] = node.isExpanded()
             self.tree.clear()
             self.nodes = []
-            parents = {}
+            parents = self.branches = {}
+            for folder in self.folders:
+                key = ("folder", folder, None)
+                node = QTreeWidgetItem(self.tree, [folder])
+                node.ids = []
+                node.setExpanded(self.expanded.get(key, True))
+                parents[key] = node
             for i, s in enumerate(self.map.items):
                 parent = self.tree
-                for key, text in [
+                hierarchy = [
                     (s.source, Path(s.source).name),
                     ((s.source, s.layer), s.layer),
-                ]:
+                ]
+                if s.folder:
+                    hierarchy = [(("folder", s.folder, None), s.folder)]
+                for key, text in hierarchy:
                     if key not in parents:
                         node = QTreeWidgetItem(parent, [text])
                         node.ids = []
-                        node.setExpanded(True)
+                        node.setExpanded(self.expanded.get(key, True))
                         node.setToolTip(0, str(key))
                         parents[key] = node
                     parent = parents[key]
@@ -432,6 +499,8 @@ class Studio(QMainWindow):
                 self.nodes.append(node)
             for n in parents.values():
                 n.setText(0, n.text(0) + f"  ({len(n.ids)})")
+                if not n.ids:
+                    continue
                 states = {self.map.items[i].visible for i in n.ids}
                 n.setCheckState(
                     0,
@@ -442,14 +511,18 @@ class Studio(QMainWindow):
                     else Qt.Unchecked,
                 )
         self.filter_tree()
+        self.tree.verticalScrollBar().setValue(scroll)
         self.map.geometry_cache.clear()
+        self.map.images.clear()
         self.sync()
 
     def filter_tree(self):
         key = self.filter.text().lower()
         for i, node in enumerate(self.nodes):
             s = self.map.items[i]
-            node.setHidden(key not in (s.name + s.layer + Path(s.source).name).lower())
+            node.setHidden(
+                key not in (s.name + s.layer + s.folder + Path(s.source).name).lower()
+            )
 
     def check_item(self, node, _):
         state = node.checkState(0) == Qt.Checked
@@ -472,10 +545,10 @@ class Studio(QMainWindow):
                 self.tree.clearSelection()
                 for i in m.selected:
                     self.nodes[i].setSelected(True)
-                if len(m.selected) == 1:
-                    self.tree.scrollToItem(self.nodes[next(iter(m.selected))])
-        self.empty.setVisible(not m.items)
-        self.help.setVisible(not m.items)
+
+        self.sketch.fit.setEnabled(bool(m.selected))
+        self.empty.setVisible(not m.items and not self.folders)
+        self.help.setVisible(not m.items and not self.folders)
         self.count.setText(str(len(m.items)))
         self.undo.setEnabled(bool(self.past))
         self.redo.setEnabled(bool(self.future))
@@ -601,6 +674,7 @@ class Studio(QMainWindow):
     def run(self, status, job, callback):
         self.busy = True
         self.bar.setEnabled(False)
+        self.sketch.bar.setEnabled(False)
         self.split.setEnabled(False)
         self.say(status)
         self.callback = callback
@@ -609,6 +683,7 @@ class Studio(QMainWindow):
     def finished(self, result, error):
         self.busy = False
         self.bar.setEnabled(True)
+        self.sketch.bar.setEnabled(True)
         self.split.setEnabled(True)
         if error:
             self.say("Operation stopped")
@@ -730,8 +805,10 @@ class Studio(QMainWindow):
         self.say("Choose how to interpret source coordinates")
 
     def start_panel(self):
+        self.sketch.stop()
         self.side.show()
         self.bar.setDisabled(True)
+        self.sketch.bar.setDisabled(True)
         self.left.setDisabled(True)
 
     def end_panel(self):
@@ -739,6 +816,7 @@ class Studio(QMainWindow):
         self.side.removeWidget(child)
         child.deleteLater()
         self.bar.setEnabled(True)
+        self.sketch.bar.setEnabled(True)
         self.left.setEnabled(True)
         self.map.move_mode = self.move.isChecked()
         self.map.preview = []
@@ -894,6 +972,21 @@ class Studio(QMainWindow):
             items = self.chosen()
         if not items:
             return self.fail("There are no objects in that selection.")
+        if any(s.image for s in items):
+            if (
+                QMessageBox.question(
+                    self,
+                    "Image overlays",
+                    "Geometry export omits images. Continue with vectors only?",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                != QMessageBox.Yes
+            ):
+                return
+            items = [s for s in items if not s.image]
+            if not items:
+                return self.fail("Use Vicinity map to export images.")
         ext = fmt.currentData()
         code = zone.currentData()
         if ext in ("dwg", "dxf"):
@@ -963,6 +1056,7 @@ class Studio(QMainWindow):
             data = json.dumps(
                 {
                     "version": 1,
+                    "folders": self.folders,
                     "items": [asdict(s) for s in m.items],
                     "at": degrees(m.at),
                     "zoom": m.zoom,
@@ -1023,6 +1117,21 @@ class Studio(QMainWindow):
             zoom = min(24, max(1, float(data["zoom"])))
             sources = set(data["sources"]) | {s.source for s in items}
             reports = list(data["reports"])
+            folders = data.get("folders", [])
+            if not isinstance(folders, list) or any(
+                not isinstance(f, str) for f in folders
+            ):
+                raise ValueError("Invalid folders")
+            for shape in items:
+                if shape.folder and shape.folder not in folders:
+                    raise ValueError("Missing folder")
+                if shape.image:
+                    import base64
+
+                    if not QPixmap().loadFromData(
+                        base64.b64decode(shape.image, validate=True)
+                    ):
+                        raise ValueError("Invalid image")
         except (
             OSError,
             TypeError,
@@ -1034,6 +1143,8 @@ class Studio(QMainWindow):
         ) as e:
             return self.fail("Choose a valid Geo Studio workspace.", str(e))
         self.sources, self.reports = sources, reports
+        self.sketch.stop()
+        self.folders = folders
         self.map.items, self.map.at, self.map.zoom = items, at, zoom
         self.map.selected.clear()
         self.past.clear()

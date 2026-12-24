@@ -34,6 +34,8 @@ class Shape:
     source: str = ""
     crs: str = ""
     width: float = 2.5
+    folder: str = ""
+    image: str = ""
 
 
 @dataclass
