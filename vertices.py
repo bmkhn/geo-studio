@@ -152,7 +152,7 @@ class Editor:
         self.nodes.setEnabled(single and not s.image)
         p.addLayout(row(self.nodes, self.whole))
         self.hint = label(
-            "Drag a handle to move it. Select a vertex and click to insert after it. Right-click a handle to delete it.",
+            "Drag a handle to move it. Select a vertex and click to insert after it. Right-click anywhere to delete the selection.",
             "guide",
             True,
         )
@@ -229,7 +229,7 @@ class Editor:
             if move
             else "Drag the marker or enter its coordinates."
             if len(self.shape.pts) == 1
-            else "Drag a handle to move it. Select a vertex and click to insert after it. Right-click a handle to delete it."
+            else "Drag a handle to move it. Select a vertex and click to insert after it. Right-click anywhere to delete the selection."
         )
         self.hint.setFixedHeight(102 if not move and len(self.shape.pts) > 1 else 66)
         self.status()
@@ -456,11 +456,12 @@ class Editor:
         menu = QMenu(self.w)
         if self.active:
             if self.index is not None and self.shape.kind in ("LINE", "POLYGON"):
-                i, _ = self.target(pos)
-                if i is not None:
-                    self.ids = {i}
                 if self.ids:
                     self.remove()
+                else:
+                    self.w.say(
+                        "Select a vertex first, then right-click anywhere on the map."
+                    )
             return
         i = m.hit(pos)
         if i is None:

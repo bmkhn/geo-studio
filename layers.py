@@ -1,7 +1,6 @@
 """On-demand Shortbread overlays and shaded relief from Terrarium DEM."""
 
 import gzip
-import math
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPen, QPolygonF
@@ -22,7 +21,7 @@ def install(w, box):
         m.region = area.currentData()
         w.settings.setValue("area", m.region)
         m.at = m.limits().center()
-        m.zoom = 8 if m.satellite or m.region == "Palawan" else 6
+        m.zoom = 8 if m.satellite else 7 if m.region == "Palawan" else 6
         m.update()
 
     area.currentIndexChanged.connect(home)
@@ -223,21 +222,20 @@ def paint(m, p, extent, tr, keys):
             continue
         z = min(maximum, int(m.zoom))
         n = 2**z
-        for i in range(int(extent.left() * n), math.ceil(extent.right() * n)):
-            for j in range(int(extent.top() * n), math.ceil(extent.bottom() * n)):
-                key = f"{prefix}_{z}_{i}_{j}"
-                keys.add(key)
-                pix = m.tiles.get(key)
-                if pix is None:
-                    m.missing = True
-                elif prefix.startswith("v"):
-                    tiles.append((tr.mapRect(QRectF(i / n, j / n, 1 / n, 1 / n)), pix))
-                else:
-                    p.drawPixmap(
-                        tr.mapRect(QRectF(i / n, j / n, 1 / n, 1 / n)),
-                        pix,
-                        QRectF(pix.rect()),
-                    )
+        for i, j in m.boundary.tiles(extent, z):
+            key = f"{prefix}_{z}_{i}_{j}"
+            keys.add(key)
+            pix = m.tiles.get(key)
+            if pix is None:
+                m.missing = True
+            elif prefix.startswith("v"):
+                tiles.append((tr.mapRect(QRectF(i / n, j / n, 1 / n, 1 / n)), pix))
+            else:
+                p.drawPixmap(
+                    tr.mapRect(QRectF(i / n, j / n, 1 / n, 1 / n)),
+                    pix,
+                    QRectF(pix.rect()),
+                )
 
     if tiles:
         draw_vectors(p, tiles)

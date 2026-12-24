@@ -3,11 +3,10 @@ import base64
 from PySide6.QtCore import QThreadPool
 
 import layers
+from boundary import Boundary
 
 """North-up Web Mercator viewport. Metric editing lives in studio_core."""
 
-import gzip
-import json
 import math
 import time
 from collections import OrderedDict
@@ -31,7 +30,7 @@ from PySide6.QtWidgets import QWidget
 from studio_core import GEOD, adjust, bounds
 
 CREDIT = "© OpenStreetMap contributors · openstreetmap.org/copyright"
-LAND = "Natural Earth · regional outlines"
+LAND = "NAMRIA / PSA / OCHA · geoBoundaries"
 INK = "#142f40"
 TEAL = "#007b72"
 
@@ -107,6 +106,7 @@ class Tiles:
         self.cache.mkdir(parents=True, exist_ok=True)
         self.memory = OrderedDict()
         self.pending = set()
+        self.requests = {}
         self.failed = {}
         self.active = set()
         self.timer = QTimer(view)
@@ -120,6 +120,9 @@ class Tiles:
 
     def rendered(self, key, image):
         self.pending.discard(key)
+        if key not in self.active:
+            self.fetch()
+            return
         if image is not None:
             self.put(key, image if key.startswith("v") else QPixmap.fromImage(image))
         else:
@@ -172,9 +175,22 @@ class Tiles:
             req.setTransferTimeout(24000 if key.startswith("sat_") else 12000)
             self.pending.add(key)
             reply = self.net.get(req)
+            self.requests[key] = reply
             reply.finished.connect(lambda k=key, r=reply: self.complete(k, r))
 
+    def restrict(self, keys):
+        self.active = keys
+        for key, reply in list(self.requests.items()):
+            if key not in keys:
+                reply.abort()
+        self.timer.start(180)
+
     def complete(self, key, reply):
+        self.requests.pop(key, None)
+        if key not in self.active:
+            self.pending.discard(key)
+            reply.deleteLater()
+            return
         if key.startswith(("v", "relief")) and not reply.error().value:
             data = bytes(reply.readAll())
             reply.deleteLater()
@@ -223,16 +239,24 @@ class Map(QWidget):
         self.drag = None
         self.ghost = {}
         self.frame = None
-        self.land = []
+        self._boundary = None
         self.hits = {}
         self.missing = False
         self.geometry_cache = {}
-        self.loaded = False
-        QTimer.singleShot(0, self.load_land)
+
+    @property
+    def boundary(self):
+        if self._boundary is None or self._boundary.name != self.region:
+            self.tiles.restrict(set())
+            self.tiles.memory.clear()
+            self._boundary = Boundary(self.region)
+        return self._boundary
 
     def limits(self):
-        a, b, c, d = layers.AREAS[self.region]
-        return QRectF(world(a, d), world(c, b))
+        return self.boundary.bounds
+
+    def inside(self, pos):
+        return self.boundary.contains(self.projection().inverted()[0].map(QPointF(pos)))
 
     def constrain(self):
         r = self.limits()
@@ -269,23 +293,6 @@ class Map(QWidget):
             else []
         ) + (["Relief · Mapzen / NASA SRTM / NOAA"] if 3 in self.layers else [])
 
-    def load_land(self):
-        data = json.loads(
-            gzip.decompress(Path(__file__).with_name("land.geojson.gz").read_bytes())
-        )
-        for item in data["features"]:
-            a, b, c, d = item["bbox"]
-            if c < 115 or a > 128 or d < 4 or b > 22:
-                continue
-            g = item["geometry"]
-            for rings in (
-                [g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"]
-            ):
-                poly = QPolygonF([world(*pt) for pt in rings[0]])
-                self.land.append((poly.boundingRect(), poly))
-        self.loaded = True
-        self.update()
-
     @property
     def size_px(self):
         return 256 * 2**self.zoom
@@ -305,7 +312,7 @@ class Map(QWidget):
             return
         a, b, c, d = bounds(p for s in items for p in s.pts)
         lo, hi = world(a, d), world(c, b)
-        if not self.limits().intersects(
+        if not self.boundary.overlaps(
             QRectF(lo, hi).adjusted(-1e-9, -1e-9, 1e-9, 1e-9)
         ):
             self.message.emit("Outside " + self.region + " · check the grid or region")
@@ -366,12 +373,7 @@ class Map(QWidget):
     def background(self, p, region, sheet):
         tr = self.projection()
         extent = tr.inverted()[0].mapRect(region).intersected(self.limits())
-        p.fillRect(region, QColor("#bcdce7"))
-        p.setPen(QPen(QColor("#8bb5bc"), 0.9))
-        p.setBrush(QColor("#f3f1e6"))
-        for box, poly in self.land:
-            if box.intersects(extent):
-                p.drawPolygon(tr.map(poly))
+        p.fillRect(region, QColor("#f3f1e6"))
         self.missing = False
         if sheet and not QRectF(0, 0, 1, 1).contains(extent):
             self.missing = True
@@ -381,27 +383,18 @@ class Map(QWidget):
         elif self.online:
             z = min(14 if self.satellite else 19, int(self.zoom))
             n = 2**z
-            for i in range(
-                max(0, int(extent.left() * n)), min(n, math.ceil(extent.right() * n))
-            ):
-                for j in range(
-                    max(0, int(extent.top() * n)),
-                    min(n, math.ceil(extent.bottom() * n)),
-                ):
-                    key = ("sat_" if self.satellite else "") + f"{z}_{i}_{j}.png"
-                    keys.add(key)
-                    pix = self.tiles.get(key)
-                    if pix:
-                        dest = tr.mapRect(QRectF(i / n, j / n, 1 / n, 1 / n))
-                        p.drawPixmap(
-                            dest.adjusted(0, 0, 0.4, 0.4), pix, QRectF(pix.rect())
-                        )
-                    else:
-                        self.missing = True
+            for i, j in self.boundary.tiles(extent, z):
+                key = ("sat_" if self.satellite else "") + f"{z}_{i}_{j}.png"
+                keys.add(key)
+                pix = self.tiles.get(key)
+                if pix:
+                    dest = tr.mapRect(QRectF(i / n, j / n, 1 / n, 1 / n))
+                    p.drawPixmap(dest.adjusted(0, 0, 0.4, 0.4), pix, QRectF(pix.rect()))
+                else:
+                    self.missing = True
         layers.paint(self, p, extent, tr, keys)
         if not sheet and keys != self.tiles.active:
-            self.tiles.active = keys
-            self.tiles.timer.start(180)
+            self.tiles.restrict(keys)
         if self.grid:
             p.setPen(QPen(QColor(33, 83, 112, 58), 1))
             step = 2 ** math.floor(math.log2(170 / self.size_px)) * self.size_px
@@ -480,11 +473,25 @@ class Map(QWidget):
         p.save()
         self.constrain()
         area = self.projection().mapRect(self.limits())
-        p.fillRect(region, QColor("#dde6eb"))
-        p.setClipRect(region.intersected(area))
+        p.fillRect(region, QColor("#bcdce7"))
+        extent = (
+            self.projection().inverted()[0].mapRect(region).intersected(self.limits())
+        )
+        mask = self.boundary.clip(extent, self.projection())
+        if mask.isEmpty() or not self.boundary.overlaps(extent):
+            if not sheet:
+                self.hits = {}
+                self.tiles.restrict(set())
+            self.empty_region = True
+            self.missing = sheet
+            p.restore()
+            return
+        self.empty_region = False
+        p.setClipRect(region)
+        p.setClipPath(mask, Qt.IntersectClip)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         self.background(p, region, sheet)
-        if sheet and not area.contains(region):
+        if sheet and not area.adjusted(-0.01, -0.01, 0.01, 0.01).contains(region):
             self.missing = True
         if not sheet:
             self.hits = {}
@@ -556,7 +563,9 @@ class Map(QWidget):
             )
         if 1 in self.layers and self.zoom < 14:
             badge(p, 12, 89, "Zoom to 14 for places of interest")
-        if self.missing:
+        if self.empty_region:
+            badge(p, 12, 12, "Outside " + self.region + " · zoom out or use Home")
+        elif self.missing:
             badge(
                 p,
                 12,
@@ -576,6 +585,8 @@ class Map(QWidget):
         p.end()
 
     def hit(self, pos):
+        if not self.inside(pos):
+            return None
         stroke = QPainterPathStroker()
         stroke.setWidth(13)
         for i, path in reversed(self.hits.items()):
@@ -606,11 +617,12 @@ class Map(QWidget):
         self.start = pos
         self.initial = self.at
         self.drag = "pan"
+        if e.button() == Qt.RightButton:
+            self.drag = "right"
+            return
         if e.button() != Qt.LeftButton:
             return
-        if self.preview or not self.limits().contains(
-            self.projection().inverted()[0].map(pos)
-        ):
+        if self.preview:
             return
         if self.frame:
             self.before = QRectF(self.frame)
@@ -618,6 +630,8 @@ class Map(QWidget):
                 self.drag = "size"
             elif self.frame.contains(pos):
                 self.drag = "frame"
+            return
+        if not self.inside(pos):
             return
         if self.sketch and self.sketch.mode:
             self.drag = None
@@ -658,6 +672,10 @@ class Map(QWidget):
                 self.setCursor(Qt.SizeAllCursor if self.move_mode else Qt.ArrowCursor)
             return
         delta = pos - self.start
+        if self.drag == "right":
+            if delta.manhattanLength() < 5:
+                return
+            self.drag = "pan"
         if self.drag == "vertex":
             self.editor.drag(pos)
         elif self.drag == "move":
@@ -699,10 +717,10 @@ class Map(QWidget):
     def mouseReleaseEvent(self, e):
         if (
             e.button() == Qt.RightButton
-            and self.drag == "pan"
-            and (e.position() - self.start).manhattanLength() < 4
+            and self.drag == "right"
+            and (e.position() - self.start).manhattanLength() < 5
             and self.editor
-            and self.projection().mapRect(self.limits()).contains(e.position())
+            and (self.editor.active or self.inside(e.position()))
             and not (self.frame or self.preview or self.sketch.mode)
         ):
             self.cancel()

@@ -212,7 +212,7 @@ class Studio(QMainWindow):
         self.back = combo(
             [
                 ("Street  ·  OpenStreetMap", True),
-                ("Offline  ·  Natural Earth", False),
+                ("Offline  ·  Regional outline", False),
                 ("Satellite · Sentinel-2", "sat"),
             ]
         )
@@ -361,7 +361,7 @@ class Studio(QMainWindow):
             "Geo Studio controls",
             "WORKSPACE\nCtrl+I   Import files      Ctrl+E   Export geometry\nCtrl+O   Open workspace      Ctrl+S   Save as\nCtrl+Z   Undo      Ctrl+Y   Redo\n\n"
             "MAP\nWheel to zoom. Right-drag to pan in any tool.\nF   Fit visible objects      V   Select      Ctrl+A   Select all\nDouble-click an explorer entry to zoom to it.\n\n"
-            "PROPERTIES\nRight-click an object or use Alt+Enter to edit.\nDrag a handle to move it. Click a vertex, then click\nwhere the next vertex should go. Right-click a handle\nto delete it. Ctrl-click selects several handles.\nOK saves the edit. Esc discards it.",
+            "PROPERTIES\nRight-click an object or use Alt+Enter to edit.\nDrag a handle to move it. Click a vertex, then click\nwhere the next vertex should go. Right-click anywhere\nto delete it. Ctrl-click selects several handles.\nOK saves the edit. Esc discards it.",
         )
 
     def editor_open(self):
@@ -430,7 +430,7 @@ class Studio(QMainWindow):
             return self.fail(
                 "Enter latitude, then longitude. For example, 14.6, 120.98"
             )
-        if not self.map.limits().contains(world(x, y)):
+        if not self.map.boundary.contains(world(x, y)):
             return self.fail("Coordinates outside " + self.map.region)
         self.map.at = world(x, y)
         self.map.zoom = 16
@@ -996,7 +996,7 @@ class Studio(QMainWindow):
         self.rebuild()
         self.map.fit(shapes)
         if not any(
-            self.map.limits().contains(world(*pt)) for s in shapes for pt in s.pts
+            self.map.boundary.contains(world(*pt)) for s in shapes for pt in s.pts
         ):
             title = "Outside " + self.map.region + " · " + title
         self.say(title + "  ·  See import reports")

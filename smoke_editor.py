@@ -30,7 +30,7 @@ w.show()
 w.map.online = False
 app.processEvents()
 w.grab().save(".work/home.png")
-print("loaded", len(w.map.land), w.size())
+print("loaded", w.map.boundary.name, w.size())
 w.fail = lambda *a: print("notice", a[0][:120])
 import ezdxf
 
@@ -38,9 +38,9 @@ with tempfile.TemporaryDirectory() as folder:
     doc = ezdxf.new("R2018", units=6)
     m = doc.modelspace()
     m.add_lwpolyline(
-        [(500000, 1600000), (500130, 1600000), (500070, 1600100)], close=True
+        [(283484, 1616149), (283614, 1616149), (283554, 1616249)], close=True
     )
-    m.add_line((500010, 1600050), (500080, 1600050))
+    m.add_line((283494, 1616199), (283564, 1616199))
     path = Path(folder) / "example.dxf"
     doc.saveas(path)
     w.loaded(core.read(path))

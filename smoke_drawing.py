@@ -1,3 +1,5 @@
+from viewport import world
+
 """Desktop smoke checks for drawing, folders and frame selection."""
 
 import tempfile
@@ -26,6 +28,9 @@ w.back.setCurrentIndex(1)
 w.show()
 app.processEvents()
 m = w.map
+m.at = world(120.99, 14.61)
+m.zoom = 16
+app.processEvents()
 with tempfile.TemporaryDirectory() as folder:
     path = Path(folder) / "overlay.png"
     m.grab().save(str(path))

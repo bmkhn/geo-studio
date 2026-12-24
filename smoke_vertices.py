@@ -21,7 +21,7 @@ m.region = "Palawan"
 m.at = world(125, 15)
 m.constrain()
 assert m.limits().contains(m.at)
-pts = [(118.72, 9.74, 5), (118.73, 9.74, 6), (118.73, 9.75, 7)]
+pts = [(118.74, 9.77, 5), (118.75, 9.77, 6), (118.75, 9.78, 7)]
 s = Shape("Demo", "L", "POLYGON", pts, pts=pts, original=pts, source="Map drawings")
 m.items = [s]
 w.rebuild()
@@ -91,7 +91,21 @@ a, b, c = [p.toPoint() for p in e.points()]
 QTest.mouseClick(m, Qt.LeftButton, pos=a)
 QTest.mouseClick(m, Qt.LeftButton, pos=(a + b) / 2 + QPoint(0, 8))
 assert len(e.shape.pts) == 4
-QTest.mouseClick(m, Qt.RightButton, pos=e.points()[1].toPoint())
+original = list(pts)
+QTest.mouseClick(m, Qt.RightButton, pos=QPoint(3, 3))
+assert e.shape.pts == original
+QTest.mouseClick(m, Qt.LeftButton, pos=a)
+QTest.mouseClick(m, Qt.LeftButton, pos=(a + b) / 2 + QPoint(0, 8))
+assert e.ids == {1}
+QTest.mousePress(m, Qt.RightButton, pos=QPoint(50, 50))
+QTest.mouseMove(m, QPoint(95, 50))
+QTest.mouseMove(m, QPoint(50, 50))
+QTest.mouseRelease(m, Qt.RightButton, pos=QPoint(50, 50))
+assert len(e.shape.pts) == 4
+QTest.mouseClick(m, Qt.RightButton, pos=e.points()[2].toPoint())
+assert e.shape.pts == original
+QTest.mouseClick(m, Qt.RightButton, pos=a)
+print("Right-click anywhere, over another vertex, no selection and right-drag passed")
 assert len(e.shape.pts) == 3
 e.finish(True)
 assert m.items[0].name == "Edited" and w.bar.isEnabled() and not e.active

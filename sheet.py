@@ -56,8 +56,6 @@ def render(m, w, h, fields, only):
             raise ValueError(
                 "Coverage incomplete. Keep the frame inside map bounds. Wait for map tiles or use offline outlines."
             )
-        if not m.online and not m.loaded:
-            raise ValueError("Wait for regional outlines to load.")
         u = min(side / 310, h / 660)
         rect = QRectF(0, 0, mw, h)
         scale_bar(p, rect, m.metres(r.center()) / ratio, u)
@@ -83,9 +81,11 @@ def render(m, w, h, fields, only):
             source = (
                 "© ESA WorldCover project 2021 / Contains modified Copernicus\n"
                 "Sentinel data (2021) processed by ESA WorldCover consortium\n"
-                "CC BY 4.0 · Regional fallback: Natural Earth"
+                "CC BY 4.0"
             )
-        source = "\n".join([source, *m.extra_credit()])
+        source = "\n".join(
+            [source, *m.extra_credit(), "Mask · NAMRIA / PSA / OCHA via geoBoundaries"]
+        )
         width = (
             max(p.fontMetrics().horizontalAdvance(line) for line in source.splitlines())
             + 16 * u
