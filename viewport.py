@@ -126,7 +126,7 @@ class Tiles:
             )
             req.setRawHeader(
                 b"User-Agent",
-                b"StandaloneToolGeoStudio/0.1 (+https://github.com/bmkhn/standalone-tool)",
+                b"GeoStudio/0.1 (+https://github.com/bmkhn/geo-studio)",
             )
             req.setTransferTimeout(12000)
             self.pending.add(key)
