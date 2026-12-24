@@ -495,9 +495,9 @@ class Map(QWidget):
                     zip(ids, adjust([self.items[i] for i in ids], *self.shift))
                 )
                 self.message.emit(
-                    "Move  •  East %.2f m    North %.2f m    Esc to cancel" % self.shift
+                    f"Move  •  East {self.shift[0]:.2f} m    North {self.shift[1]:.2f} m    Esc to cancel"
                 )
-            except Exception:
+            except (RuntimeError, ValueError, ArithmeticError):
                 self.ghost = {}
                 self.message.emit("Outside map limits")
             self.geometry_cache.clear()

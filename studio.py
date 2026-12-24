@@ -65,7 +65,7 @@ class Task(QRunnable):
     def run(self):
         try:
             self.worker.done.emit(self.job(), None)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - report third-party errors across the Qt worker boundary
             self.worker.done.emit(None, (str(e), traceback.format_exc()))
 
 
@@ -351,7 +351,7 @@ class Studio(QMainWindow):
         try:
             y, x = map(float, self.go.text().split(","))
             core.check([(x, y, 0)])
-        except Exception:
+        except ValueError:
             return self.fail(
                 "Enter latitude, then longitude. For example, 14.6, 120.98"
             )
@@ -563,7 +563,7 @@ class Studio(QMainWindow):
         shapes = self.chosen()
         try:
             pts = core.adjust(shapes, x, y, angle, scale)
-        except Exception as e:
+        except (RuntimeError, ValueError, ArithmeticError) as e:
             return self.fail(
                 "Adjustment exceeds the map limits. Try smaller values.", str(e)
             )
@@ -785,7 +785,7 @@ class Studio(QMainWindow):
             self.map.preview = shapes
             self.map.fit(shapes)
             self.confirm.setEnabled(True)
-        except Exception:
+        except (RuntimeError, ValueError, ArithmeticError):
             self.note.setText(
                 "Invalid placement. Check units, zone or local latitude and longitude."
             )
@@ -898,25 +898,25 @@ class Studio(QMainWindow):
         code = zone.currentData()
         if ext in ("dwg", "dxf"):
             region = core.CRS(code).area_of_use
-            if any(
+            outside = any(
                 not (
                     region.west <= x <= region.east
                     and region.south <= y <= region.north
                 )
                 for item in items
                 for x, y, _ in item.pts
+            )
+            if outside and (
+                QMessageBox.question(
+                    self,
+                    "Outside destination grid",
+                    f"Some objects fall outside the recommended extent of EPSG:{code}. Proceed with this grid?",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                != QMessageBox.Yes
             ):
-                if (
-                    QMessageBox.question(
-                        self,
-                        "Outside destination grid",
-                        f"Some objects fall outside the recommended extent of EPSG:{code}. Proceed with this grid?",
-                        QMessageBox.Yes | QMessageBox.No,
-                        QMessageBox.No,
-                    )
-                    != QMessageBox.Yes
-                ):
-                    return
+                return
         first = Path(items[0].source)
         path = QFileDialog.getSaveFileName(
             self,
@@ -961,14 +961,14 @@ class Studio(QMainWindow):
         m = self.map
         try:
             data = json.dumps(
-                dict(
-                    version=1,
-                    items=[asdict(s) for s in m.items],
-                    at=degrees(m.at),
-                    zoom=m.zoom,
-                    reports=self.reports,
-                    sources=list(self.sources),
-                ),
+                {
+                    "version": 1,
+                    "items": [asdict(s) for s in m.items],
+                    "at": degrees(m.at),
+                    "zoom": m.zoom,
+                    "reports": self.reports,
+                    "sources": list(self.sources),
+                },
                 allow_nan=False,
             )
             core.atomic(
@@ -976,7 +976,7 @@ class Studio(QMainWindow):
             )
             self.dirty = False
             self.say("Saved " + path)
-        except Exception as e:
+        except (OSError, ValueError, TypeError) as e:
             self.fail("Workspace could not be saved.", str(e))
 
     def discard(self):
@@ -1023,7 +1023,15 @@ class Studio(QMainWindow):
             zoom = min(24, max(1, float(data["zoom"])))
             sources = set(data["sources"]) | {s.source for s in items}
             reports = list(data["reports"])
-        except Exception as e:
+        except (
+            OSError,
+            TypeError,
+            KeyError,
+            ValueError,
+            IndexError,
+            RecursionError,
+            OverflowError,
+        ) as e:
             return self.fail("Choose a valid Geo Studio workspace.", str(e))
         self.sources, self.reports = sources, reports
         self.map.items, self.map.at, self.map.zoom = items, at, zoom

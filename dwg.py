@@ -29,6 +29,7 @@ def run(src, dest):
         try:
             job = subprocess.run(
                 [str(CONSOLE), "/i", str(source), "/s", str(script), "/l", "en-US"],
+                check=False,
                 cwd=folder,
                 timeout=90,
                 stdin=subprocess.DEVNULL,

@@ -107,8 +107,9 @@ def candidates(drawing):
             pts = check(convert([(a * f, b * f, 0), (c * f, d * f, 0)], code, 4326))
             if all(inside(x, y) for x, y, z in pts):
                 matches.append(code)
-        except Exception:
-            continue
+        except (RuntimeError, ValueError, ArithmeticError):
+            # An invalid placement is not a candidate for this drawing.
+            pass
     return matches
 
 
@@ -133,8 +134,8 @@ def read_dxf(path):
     model = doc.modelspace()
     try:
         factor = units.conversion_factor(doc.units, units.M) if doc.units else 1
-    except Exception:
-        factor = 1
+    except (TypeError, ValueError, LookupError, ArithmeticError) as e:
+        raise ValueError("Unsupported drawing units. Save a copy in metres.") from e
     drawing = Drawing(
         [],
         ["Model space only. CAD styles, text layout and metadata may change."],
@@ -148,7 +149,7 @@ def read_dxf(path):
             drawing.issues.append(
                 "GEODATA code is a hint. Local grid transforms are not applied."
             )
-    except Exception:
+    except Exception:  # noqa: BLE001 - malformed third-party GEODATA is optional
         drawing.issues.append(
             "Could not read GEODATA. Verify the drawing grid manually."
         )
@@ -197,7 +198,7 @@ def read_dxf(path):
                 or (table.rgb if table and e.dxf.color == 256 else None)
                 or (colors.aci2rgb(aci) if 0 < aci < 256 else None)
             )
-            color = "#%02x%02x%02x" % tuple(rgb) if rgb else DEFAULT
+            color = "#" + bytes(rgb).hex() if rgb else DEFAULT
             drawing.shapes.append(
                 Shape(
                     name,
@@ -209,14 +210,14 @@ def read_dxf(path):
                     locked=bool(table and table.is_locked()),
                 )
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - isolate and report each failed CAD entity
             drawing.issues.append(f"Omitted {name} ({k}) — {exc}")
     return drawing
 
 
 def validate(kind, pts):
     n = {"LINE": 2, "POLYGON": 3}.get(kind, 1)
-    if len(set(p[:2] for p in pts)) < n or not all(isfinite(v) for p in pts for v in p):
+    if len({p[:2] for p in pts}) < n or not all(isfinite(v) for p in pts for v in p):
         raise ValueError("Invalid or insufficient distinct vertices")
     if n == 1 and len(pts) != 1:
         raise ValueError("Expected a single point")
@@ -301,7 +302,7 @@ def read_kml(path):
                             width=width,
                         )
                     )
-                except Exception as exc:
+                except (ValueError, IndexError, TypeError) as exc:
                     drawing.issues.append(f"Omitted {name} — {exc}")
         elif node.tag in (
             "GroundOverlay",

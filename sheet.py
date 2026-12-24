@@ -201,7 +201,7 @@ def compose(win, w, h, only):
             win.say("Saved " + path)
             dlg.saved = path
             dlg.accept()
-        except Exception as e:
+        except (OSError, ValueError, RuntimeError) as e:
             win.fail("Map could not be saved. Check the filename and folder.", str(e))
 
     def clipboard():

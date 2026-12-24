@@ -27,3 +27,4 @@ DWG depends on the installed console and its licence. CAD re-export builds a new
 1. Test representative real drawings and independent PRS92/Luzon control, KML display in Earth Pro, blocks, holes, elevation and unit overrides. Improve cached drawing and drag performance.
 2. Add snapping, reference alignment, vertex editing, groups, advanced selection, custom grids and explicit reassignment with edit safeguards.
 3. Evaluate satellite and hybrid providers, then extend sheet layout, annotations, legends, custom dimensions and PDF. Add autosave, batch tools, cancellation and packaging with dependency licence review.
+Final verification passed Ruff, pip check and the native entry-point smoke test. Worker and per-entity CAD exceptions are reported separately.

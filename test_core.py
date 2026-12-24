@@ -46,7 +46,7 @@ class Conversion(unittest.TestCase):
         self.assertEqual(z, 5)
         for code in ZONES:
             pts = convert([(121, 14, 9)], 4326, code)
-            a, b, h = convert(pts, code, 4326)[0]
+            a, b, _ = convert(pts, code, 4326)[0]
             self.assertLess(GEOD.inv(121, 14, a, b)[2], 0.05, code)
 
     def test_ambiguous(self):
