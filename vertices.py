@@ -1,4 +1,4 @@
-from PySide6.QtWidgets import QToolBar
+from PySide6.QtWidgets import QPlainTextEdit, QTabWidget
 
 from widgets import label, panel, row
 
@@ -85,27 +85,77 @@ class Editor:
         self.width = number(0.5, 12, s.width, 2)
         self.color = button(s.color, self.choose)
         self.swatch()
-        form = QFormLayout()
         if single:
-            form.addRow("Name", self.name)
-            form.addRow("Layer", self.layer)
+            p.addWidget(label("NAME", "section"))
+            p.addWidget(self.name)
             self.name.textChanged.connect(lambda v: self.update_field("name", v))
-            self.layer.textChanged.connect(lambda v: self.update_field("layer", v))
+        tabs = QTabWidget()
+        p.addWidget(tabs)
+        shape, sp = panel()
+        style, ap = panel()
+        details, dp = panel()
+        for box in [sp, ap, dp]:
+            box.setContentsMargins(2, 10, 2, 0)
+        tabs.addTab(shape, "Shape")
         if not all(o.image for o in w.chosen()):
+            tabs.addTab(style, "Style")
+            ap.addWidget(label("LINE AND POINT", "section"))
+            form = QFormLayout()
             if len({o.color for o in w.chosen()}) > 1:
                 self.color.setText("Mixed")
             form.addRow("Colour", self.color)
+            self.width.setSuffix(" px")
             form.addRow("Width", self.width)
             self.width.valueChanged.connect(lambda v: self.update_field("width", v))
-        p.addLayout(form)
-        p.addWidget(label("EDIT ON MAP", "section"))
+            ap.addLayout(form)
+            if all(o.kind == "POLYGON" for o in w.chosen()):
+                ap.addWidget(label("POLYGON FILL", "section"))
+                self.fill = button(s.fill or s.color, self.pick_fill)
+                self.fill.setStyleSheet(f"border-left: 14px solid {s.fill or s.color}")
+                opacity = number(0, 100, s.alpha * 100 / 255, 0)
+                opacity.setSuffix(" %")
+                opacity.valueChanged.connect(
+                    lambda v: self.update_field("alpha", round(v * 255 / 100))
+                )
+                f = QFormLayout()
+                f.addRow("Colour", self.fill)
+                f.addRow("Opacity", opacity)
+                ap.addLayout(f)
+            ap.addWidget(
+                label("Check the result on the map before saving.", "guide", True)
+            )
+            ap.addStretch()
+        if single:
+            tabs.addTab(details, "Details")
+            dp.addWidget(label("LAYER", "section"))
+            dp.addWidget(self.layer)
+            self.layer.textChanged.connect(lambda v: self.update_field("layer", v))
+            dp.addWidget(label("DESCRIPTION", "section"))
+            desc = QPlainTextEdit(s.description)
+            desc.setPlaceholderText("Add notes for this object…")
+            desc.setMaximumHeight(130)
+            desc.textChanged.connect(
+                lambda: self.update_field("description", desc.toPlainText())
+            )
+            dp.addWidget(desc)
+            dp.addWidget(label("Saved in workspaces and KML / KMZ.", "muted", True))
+            dp.addWidget(label("SOURCE", "section"))
+            dp.addWidget(label(s.source + "\n" + s.crs, "muted", True))
+            dp.addStretch()
+        p = sp
+        self.metrics = label("", "metric", True)
+        p.addWidget(self.metrics)
         self.nodes = button("Vertices", lambda: self.mode(False))
         self.whole = button("Move", lambda: self.mode(True), "", "move")
         for b in [self.nodes, self.whole]:
             b.setCheckable(True)
         self.nodes.setEnabled(single and not s.image)
         p.addLayout(row(self.nodes, self.whole))
-        self.hint = label("", "muted", True)
+        self.hint = label(
+            "Drag a handle to move it. Select a vertex and click to insert after it. Right-click a handle to delete it.",
+            "guide",
+            True,
+        )
         p.addWidget(self.hint)
         self.coord = button("Coordinates…", self.exact)
         self.delete = button("Delete", self.remove)
@@ -120,20 +170,31 @@ class Editor:
         expand.setCheckable(True)
         p.addWidget(expand)
         p.addWidget(w.adjustments)
+        p.addWidget(
+            label(
+                "Undo and redo apply to geometry. Cancel discards all changes.",
+                "muted",
+                True,
+            )
+        )
         p.addStretch()
         w.add_page(page)
         w.side.setCurrentIndex(1)
-        w.sketch.bar.hide()
-        self.commands = QToolBar()
-        self.commands.setMovable(False)
-        w.addToolBar(self.commands)
-        self.commands.addWidget(label("   EDITING   ", "section"))
-        self.commands.addWidget(label("Changes are temporary until you choose OK.    "))
-        self.commands.addWidget(button("Cancel", self.stop))
-        self.commands.addWidget(button("OK", lambda: self.finish(True), "primary"))
-        w.bar.hide()
+        w.task_bar(
+            "Editing properties",
+            "Changes are temporary until you choose OK.",
+            button("Cancel", self.stop),
+            button("OK", lambda: self.finish(True), "primary", "check"),
+        )
         self.mode(move or not self.nodes.isEnabled())
         self.m.setFocus()
+
+    def pick_fill(self):
+        c = QColorDialog.getColor(QColor(self.fill.text()), self.w)
+        if c.isValid():
+            self.fill.setText(c.name())
+            self.fill.setStyleSheet(f"border-left:14px solid {c.name()}")
+            self.update_field("fill", c.name())
 
     def swatch(self):
         self.color.setStyleSheet(f"border-left: 16px solid {self.color.text()};")
@@ -148,6 +209,9 @@ class Editor:
         c = QColorDialog.getColor(QColor(self.w.chosen()[0].color), self.w)
         if c.isValid():
             self.color.setText(c.name())
+            for shape in self.w.chosen():
+                if shape.kind == "POLYGON" and not shape.fill:
+                    shape.fill = shape.color
             self.swatch()
             self.update_field("color", c.name())
 
@@ -167,6 +231,7 @@ class Editor:
             if len(self.shape.pts) == 1
             else "Drag a handle to move it. Select a vertex and click to insert after it. Right-click a handle to delete it."
         )
+        self.hint.setFixedHeight(102 if not move and len(self.shape.pts) > 1 else 66)
         self.status()
 
     def status(self):
@@ -174,6 +239,18 @@ class Editor:
             return
         shapes = self.w.chosen()
         count = sum(len(s.pts) for s in shapes)
+        if len(shapes) == 1:
+            s = shapes[0]
+            x, y, _ = zip(*s.pts)
+            if s.kind == "POLYGON":
+                area, length = GEOD.polygon_area_perimeter(x, y)
+                self.metrics.setText(f"{abs(area):,.2f} m²  ·  {length:,.2f} m")
+            elif len(x) > 1:
+                self.metrics.setText(f"Length   {GEOD.line_length(x, y):,.2f} m")
+            else:
+                self.metrics.setText(f"{y[0]:.7f}, {x[0]:.7f}")
+        else:
+            self.metrics.setText("Move selection together")
         self.info.setText(
             f"{shapes[0].kind.title() if len(shapes) == 1 else str(len(shapes)) + ' objects'}  ·  {count} vertices  ·  {len(self.ids)} selected"
         )
@@ -183,9 +260,21 @@ class Editor:
         )
         self.back.setEnabled(bool(self.past))
         self.forward.setEnabled(bool(self.future))
+        if self.ids:
+            self.info.setText(
+                self.info.text()
+                + " · "
+                + (
+                    "vertex " + str(next(iter(self.ids)) + 1)
+                    if len(self.ids) == 1
+                    else "multiple"
+                )
+            )
         self.w.mode.setText("Editing · " + ("Move" if self.m.move_mode else "Vertices"))
         self.w.say(
-            "Right-drag to pan   ·   Ctrl-click for multiple vertices   ·   Esc cancels"
+            "Right-drag to pan   ·   Esc cancels"
+            if self.m.move_mode
+            else "Ctrl-click to select vertices   ·   Right-drag to pan   ·   Esc cancels"
         )
         self.m.update()
 
@@ -227,10 +316,6 @@ class Editor:
         for field in [w.dx, w.dy, w.angle]:
             field.setValue(0)
         w.scale.setValue(1)
-        w.removeToolBar(self.commands)
-        self.commands.deleteLater()
-        w.bar.show()
-        w.sketch.bar.show()
         w.end_panel()
         w.rebuild()
         w.say("Properties saved · Ctrl+Z to undo" if save else "Changes discarded")
@@ -342,7 +427,7 @@ class Editor:
         return True
 
     def remove(self):
-        if not self.delete.isEnabled() and not self.ids:
+        if not self.ids or self.shape.kind not in ("POLYGON", "LINE"):
             return
         if self.commit([p for i, p in enumerate(self.shape.pts) if i not in self.ids]):
             self.ids.clear()

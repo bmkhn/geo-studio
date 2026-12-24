@@ -149,9 +149,9 @@ def compose(win, w, h, only):
     preview.setAlignment(Qt.AlignCenter)
     outer.addWidget(preview, 1)
     form, v = panel()
-    form.setFixedWidth(285)
+    form.setFixedWidth(300)
     outer.addWidget(form)
-    v.addWidget(label("Sheet information", "head"))
+    v.addWidget(label("2  /  Sheet details", "head"))
     v.addWidget(label(f"{w} × {h} pixels   ·   300 dpi", "muted"))
     fields = []
     default = win.chosen()[0].name if len(win.chosen()) == 1 else "Vicinity map"
@@ -161,6 +161,7 @@ def compose(win, w, h, only):
     ):
         v.addWidget(label(title.upper(), "section"))
         entry = QLineEdit(value)
+        entry.setPlaceholderText("Optional" if title != "Title" else "Map title")
         v.addWidget(entry)
         fields.append(entry)
     v.addStretch()
@@ -243,11 +244,11 @@ def compose(win, w, h, only):
 def capture_panel(win):
     m = win.map
     widget, b = panel()
-    b.addWidget(label("Vicinity map", "head"))
+    b.addWidget(label("1  /  Map coverage", "head"))
     b.addWidget(
         label(
-            "Drag inside to position the frame. Pull the lower-right handle to resize. Right-drag to pan and scroll to zoom.",
-            "muted",
+            "Drag the frame to reposition it. Resize from the bottom right. Right-drag to pan and scroll to zoom.",
+            "guide",
             True,
         )
     )
@@ -261,6 +262,7 @@ def capture_panel(win):
     only = QCheckBox("Selected objects only")
     only.setEnabled(bool(m.selected))
     b.addWidget(only)
+    b.addWidget(label("BASE MAP", "section"))
     backdrop = combo([(win.back.itemText(i), i) for i in range(win.back.count())])
     backdrop.setCurrentIndex(win.back.currentIndex())
     backdrop.currentIndexChanged.connect(win.back.setCurrentIndex)
@@ -281,6 +283,7 @@ def capture_panel(win):
         if not m.selected
         else "Centre the capture frame on the selection"
     )
+    b.addWidget(label("COVERAGE", "section"))
     b.addWidget(centre)
     b.addWidget(button("Fit visible geometry", win.fit))
 
@@ -294,8 +297,13 @@ def capture_panel(win):
             return win.fail(str(e))
         compose(win, w, h, only.isChecked())
 
-    b.addWidget(button("Compose sheet", confirm, "primary"))
-    b.addWidget(button("Return to workspace", win.end_panel))
+    b.addSpacing(12)
+    win.task_bar(
+        "Vicinity map",
+        "Position the frame, then compose your sheet.",
+        button("Cancel", win.end_panel),
+        button("Compose sheet", confirm, "primary", "map"),
+    )
     b.addStretch()
     win.say("Frame coverage  ·  North up")
     return widget

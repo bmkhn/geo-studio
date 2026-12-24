@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox, QToolBar
 
 from studio_core import GEOD, Shape, check, validate
 from viewport import badge, world
-from widgets import button, label
+from widgets import button, flexible
 
 
 class Sketch:
@@ -22,12 +22,20 @@ class Sketch:
         self.file = None
         w.addToolBarBreak()
         self.bar = QToolBar()
+        self.bar.setObjectName("tools")
         self.bar.setMovable(False)
         w.addToolBar(self.bar)
-        self.bar.addWidget(label("  MAP TOOLS  ", "section"))
+        self.bar.addWidget(w.select)
+        self.bar.addSeparator()
         self.actions = {}
         for name in ("Placemark", "Path", "Polygon", "Image", "Measure"):
-            b = button(name, lambda n=name: self.start(n), "flat")
+            b = button(
+                name,
+                lambda n=name: self.start(n),
+                "flat",
+                name,
+                "Measure a route" if name == "Measure" else "Add " + name.lower(),
+            )
             b.setCheckable(True)
             self.actions[name] = b
             self.bar.addWidget(b)
@@ -44,11 +52,22 @@ class Sketch:
                 )
             )
         self.fit = self.bar.addWidget(
-            button("Fit selected geometry", w.fit_selected, "flat", "fit")
+            button("Fit selection", w.fit_selected, "flat", "fit")
+        )
+        self.bar.addWidget(flexible())
+        self.bar.addWidget(
+            button("", w.fit, "flat", "fit", "Fit all visible objects · F")
+        )
+        self.bar.addWidget(
+            button("", lambda: w.map.zoom_by(-1), "flat", "minus", "Zoom out")
+        )
+        self.bar.addWidget(
+            button("", lambda: w.map.zoom_by(1), "flat", "plus", "Zoom in")
         )
         self.stop()
 
     def stop(self):
+        self.w.select.setChecked(True)
         self.mode = ""
         self.file = None
         self.points = []
@@ -74,6 +93,7 @@ class Sketch:
             if Path(path).stat().st_size > 16000000 or QPixmap(path).isNull():
                 return self.w.fail("Choose a valid PNG or JPEG under 16 MB.")
             self.file = Path(path)
+        self.w.select.setChecked(False)
         self.mode = mode
         self.actions[mode].setChecked(True)
         self.fit.setVisible(False)

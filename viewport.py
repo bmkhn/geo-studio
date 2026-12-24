@@ -444,11 +444,11 @@ class Map(QWidget):
             if not selected:
                 return path
         color = QColor("#526473" if original else s.color)
-        fill = QColor(color)
+        fill = QColor(s.fill if s.fill and s.kind == "POLYGON" else color)
         fill.setAlpha(
             0
             if original
-            else (52 if s.kind == "POLYGON" else 255 if len(pts) == 1 else 0)
+            else (s.alpha if s.kind == "POLYGON" else 255 if len(pts) == 1 else 0)
         )
         p.setBrush(Qt.NoBrush)
         if not original:
@@ -587,6 +587,10 @@ class Map(QWidget):
                 return i
 
     def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape and self.editor and self.editor.active:
+            self.editor.stop()
+            e.accept()
+            return
         if (
             self.editor
             and self.editor.active

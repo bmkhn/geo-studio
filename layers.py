@@ -26,9 +26,14 @@ def install(w, box):
         m.update()
 
     area.currentIndexChanged.connect(home)
-    box.addLayout(row(area, button("Home", home)))
+    box.addWidget(label("REGION", "section"))
+    home_btn = button("", home, "", "home", "Return to the regional overview")
+    home_btn.setFixedWidth(40)
+    box.addLayout(row(area, home_btn))
     home()
-    box.addWidget(label("REFERENCE LAYERS", "section"))
+    box.addWidget(label("BASE MAP", "section"))
+    box.addWidget(w.back)
+    box.addWidget(label("OVERLAYS", "section"))
 
     def change(index, enabled):
         if enabled:
@@ -46,7 +51,7 @@ def install(w, box):
         box.addWidget(cb)
     box.addWidget(
         label(
-            "Online overlays · POIs from zoom 14. Street tiles include fixed labels and roads.",
+            "Online layers. Zoom to level 14 for places. Street maps already include roads and labels.",
             "muted",
             True,
         )

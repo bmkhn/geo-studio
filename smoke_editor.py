@@ -49,7 +49,9 @@ with tempfile.TemporaryDirectory() as folder:
     w.confirm.click()
     app.processEvents()
     assert len(w.chosen()) == 2
+    w.editor.properties()
     w.transform(10, 20, 15, 1.1)
+    w.editor.finish(True)
     before = w.chosen()[0].original
     assert w.chosen()[0].pts != before
     w.undo.click()

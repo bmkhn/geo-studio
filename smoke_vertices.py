@@ -66,11 +66,27 @@ assert before != s.pts and s.pts[2] == pts[2]
 e.history(False)
 assert m.items[0].pts == before
 e.name.setText("Discard")
+e.width.setValue(7.5)
+e.update_field("fill", "#123abc")
 e.finish(False)
-assert m.items[0].pts == pts and m.items[0].name == "Demo"
+assert (
+    m.items[0].pts == pts
+    and m.items[0].name == "Demo"
+    and m.items[0].width == 2.5
+    and not m.items[0].fill
+)
 e.properties()
 e.name.setText("Edited")
+app.processEvents()
+app.processEvents()
 w.grab().save(".work/properties.png")
+w.resize(1100, 680)
+app.processEvents()
+w.night()
+app.processEvents()
+w.grab().save(".work/small.png")
+w.resize(1380, 860)
+app.processEvents()
 a, b, c = [p.toPoint() for p in e.points()]
 QTest.mouseClick(m, Qt.LeftButton, pos=a)
 QTest.mouseClick(m, Qt.LeftButton, pos=(a + b) / 2 + QPoint(0, 8))
@@ -78,7 +94,11 @@ assert len(e.shape.pts) == 4
 QTest.mouseClick(m, Qt.RightButton, pos=e.points()[1].toPoint())
 assert len(e.shape.pts) == 3
 e.finish(True)
-assert m.items[0].name == "Edited"
+assert m.items[0].name == "Edited" and w.bar.isEnabled() and not e.active
+e.properties()
+e.name.setText("Rejected")
+QTest.keyClick(m, Qt.Key_Escape)
+assert m.items[0].name == "Edited" and not e.active
 w.history(False)
 assert m.items[0].name == "Demo"
 print("Properties, drag, insert, delete, cancel, OK, undo passed")

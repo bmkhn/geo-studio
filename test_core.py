@@ -39,6 +39,19 @@ class Conversion(unittest.TestCase):
         self.data = read(self.path)
         self.items = place(self.data, 32651)
 
+    def test_appearance(self):
+        shape = self.items[1]
+        shape.description = "Field note & control"
+        shape.fill = "#37cfa5"
+        shape.alpha = 153
+        shape.width = 4.5
+        for ext in ["kml", "kmz"]:
+            out = self.folder / ("style." + ext)
+            export(out, [shape])
+            loaded = read(out).shapes[0]
+            for prop in ["description", "fill", "alpha", "width"]:
+                self.assertEqual(getattr(shape, prop), getattr(loaded, prop))
+
     def test_control(self):
         x, y, z = self.items[0].pts[0]
         self.assertAlmostEqual(x, 123, places=9)

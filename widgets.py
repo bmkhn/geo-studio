@@ -14,6 +14,16 @@ from PySide6.QtWidgets import (
 )
 
 PATHS = {
+    "Placemark": "M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0M15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
+    "Path": "M4 16V8h10v8h6M2 16h4v4H2zM18 14h4v4h-4zM12 6h4v4h-4z",
+    "Polygon": "M4 9l9-6 8 8-4 10-13-3zM2 7h4v4H2zM11 1h4v4h-4zM15 19h4v4h-4z",
+    "Image": "M3 4h18v16H3zM3 17l5-6 4 4 3-3 6 6M17 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0",
+    "Measure": "M2 16L16 2l6 6L8 22zM6 12l3 3M10 8l3 3M14 4l3 3",
+    "folder": "M2 6h8l2 2h10v12H2zM12 11v6m-3-3h6",
+    "check": "M4 13l5 5L20 6",
+    "home": "M2 11l10-8 10 8M5 10v11h14V10M10 21v-7h4v7",
+    "report": "M5 3h10l4 4v14H5zM9 9h3m-3 4h6m-6 4h6",
+    "help": "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9c0-4 6-4 6 0 0 2-3 2-3 5m0 3v.1",
     "edit": "M4 16L17 3l4 4L8 20l-5 1zM14 6l4 4M13 21h8",
     "import": "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
     "export": "M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5",
@@ -77,6 +87,38 @@ def theme(dark):
     QTreeWidget::item {{height:27px;border-radius:4px}}
     QMenu::item {{padding:6px 14px}}
     QStatusBar {{padding:2px 9px}}
+    QToolBar#mast {{background:#102839;border:0;padding:8px 12px;spacing:5px}}
+    QToolBar#mast QPushButton {{color:#f1f7fa;background:transparent;border-color:transparent;padding:7px 10px}}
+    QToolBar#mast QPushButton:hover {{background:#274659}}
+    QToolBar#mast QPushButton#primary {{background:#007e75;border:1px solid #259e93}}
+    QToolBar#mast QPushButton#primary:hover {{background:#00675f}}
+    QToolBar#mast QPushButton:disabled {{color:#91a7b5}}
+    QToolBar#mast::separator {{background:#3a5566;margin:5px 7px}}
+    QToolBar#mast QLabel {{color:white}}
+    QToolBar#mast QLabel#brand {{font:700 18px 'Segoe UI';padding:0 14px 0 4px}}
+    QToolBar#mast QLabel#muted {{color:#b5cbd6}}
+    QToolBar#tools {{padding:6px 12px;spacing:4px}}
+    QToolBar#tools QPushButton:checked {{background:{hover};border:1px solid {accent}}}
+    QTreeWidget::item {{height:31px;padding:0 3px}}
+    QTreeWidget::item:selected {{font-weight:600}}
+    QCheckBox {{spacing:9px;padding:3px 0}}
+    QCheckBox::indicator {{width:15px;height:15px;border-radius:4px;border:1px solid #8ba2af;background:{paper}}}
+    QCheckBox::indicator:checked {{background:#007b72;border:3px solid {paper};outline:1px solid #007b72;width:11px;height:11px}}
+    QLabel#guide {{background:{bg};color:{dim};border-radius:7px;padding:11px;font-size:12px}}
+    QLabel#count {{border-radius:10px;background:{hover};color:{accent};padding:3px 9px;font-weight:600}}
+    QLabel#metric {{color:{txt};font:600 14px 'Segoe UI'}}
+    QLabel#sub {{font:600 13px 'Segoe UI';color:{txt}}}
+    QLabel#section {{padding-top:9px;color:{dim};font:700 11px 'Segoe UI'}}
+    QScrollBar:vertical {{width:8px;background:{bg}}}
+    QScrollBar::handle:vertical {{background:#8199a5;border-radius:4px;min-height:30px}}
+    QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {{height:0px}}
+    QDialog {{background:{paper}}}
+    QLineEdit,QComboBox,QDoubleSpinBox {{min-height:20px;padding:6px 8px}}
+    QStatusBar {{border-top:1px solid {border}}}
+    QTabWidget::pane {{border:0;border-top:1px solid {border};background:{paper}}}
+    QTabBar::tab {{background:{paper};color:{dim};padding:8px 13px;border-bottom:2px solid transparent;font-weight:600}}
+    QTabBar::tab:selected {{color:{accent};border-bottom-color:{accent}}}
+    QTabBar::tab:hover {{background:{hover}}}
     QToolTip {{background:#163341;color:white;border:0;padding:6px}}
     """)
     for w in app.allWidgets():
@@ -84,7 +126,9 @@ def theme(dark):
             w.setIcon(
                 icon(
                     w.property("symbol"),
-                    "white" if w.objectName() == "primary" else txt,
+                    "white"
+                    if w.objectName() == "primary" or w.property("mast")
+                    else txt,
                 )
             )
 
@@ -94,6 +138,8 @@ def label(text, style="muted", wrap=False):
     w.setTextFormat(Qt.PlainText)
     w.setObjectName(style)
     w.setWordWrap(wrap)
+    if wrap:
+        w.setMinimumHeight(18)
     return w
 
 
@@ -113,6 +159,7 @@ def button(text, fn, style="", symbol=None, tip=""):
         w.setIconSize(QSize(18, 18))
     if tip:
         w.setToolTip(tip)
+        w.setAccessibleName(text or tip.split("·")[0].strip())
     w.clicked.connect(lambda: fn())
     return w
 
@@ -152,4 +199,12 @@ def number(lo, hi, default=0, digits=3):
     w.setRange(lo, hi)
     w.setValue(default)
     w.setButtonSymbols(QAbstractSpinBox.NoButtons)
+    return w
+
+
+def flexible():
+    from PySide6.QtWidgets import QSizePolicy
+
+    w = QWidget()
+    w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
     return w

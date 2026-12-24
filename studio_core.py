@@ -36,6 +36,9 @@ class Shape:
     width: float = 2.5
     folder: str = ""
     image: str = ""
+    description: str = ""
+    fill: str = ""
+    alpha: int = 52
 
 
 @dataclass
@@ -261,7 +264,14 @@ def read_kml(path):
             if style is None:
                 style = styles.get(node.findtext("styleUrl"))
             color, width = DEFAULT, 2.5
+            fill, alpha = "", 52
             if style is not None:
+                poly = style.findtext("PolyStyle/color", "").strip()
+                if re.fullmatch("[0-9a-fA-F]{8}", poly):
+                    fill = "#" + poly[6:] + poly[4:6] + poly[2:4]
+                    alpha = int(poly[:2], 16)
+                if style.findtext("PolyStyle/fill") == "0":
+                    alpha = 0
                 abgr = style.findtext("LineStyle/color", "").strip()
                 if re.fullmatch("[0-9a-fA-F]{8}", abgr):
                     color = "#" + abgr[6:] + abgr[4:6] + abgr[2:4]
@@ -302,6 +312,9 @@ def read_kml(path):
                             color,
                             visible=show,
                             width=width,
+                            description=node.findtext("description", ""),
+                            fill=fill,
+                            alpha=alpha,
                         )
                     )
                 except (ValueError, IndexError, TypeError) as exc:
@@ -362,12 +375,18 @@ def write_kml(path, shapes, compressed):
         pm = sub(folders[key], "Placemark")
         sub(pm, "name").text = s.name
         sub(pm, "visibility").text = str(int(s.visible))
+        if s.description:
+            sub(pm, "description").text = s.description
         style = sub(pm, "Style")
         pen = sub(style, "LineStyle")
         bgr = s.color[5:] + s.color[3:5] + s.color[1:3]
         sub(pen, "color").text = "ff" + bgr
         sub(pen, "width").text = str(s.width)
-        sub(sub(style, "PolyStyle"), "color").text = "44" + bgr
+        if s.kind == "POLYGON":
+            fill = s.fill or s.color
+            sub(sub(style, "PolyStyle"), "color").text = (
+                f"{s.alpha:02x}" + fill[5:] + fill[3:5] + fill[1:3]
+            )
         pts = check(s.pts)
         g = sub(pm, {"LINE": "LineString", "POLYGON": "Polygon"}.get(s.kind, "Point"))
         if any(p[2] for p in pts):

@@ -35,3 +35,9 @@ Drawing update · Run .venv\Scripts\python smoke_drawing.py. Passed placemark, p
 
 Philippines / Palawan view bounds and optional Shortbread vector layers plus Terrarium hillshade. No exact political mask or 3D terrain. Tiles are view-driven, decoded in background workers and cached. Local land rendering now retains 55 regional polygons instead of 1,421 worldwide. No measured startup speedup claimed. Six overlay tiles rendered in a Manila viewport. Run Setup.cmd for new environments (mapbox-vector-tile and Shapely). Run smoke_vertices.py in addition to earlier tests. It checks regional limits, native right-click actions, vertex insert/remove, multi-drag, transforms, undo and property editing. Vertex editing applies to one object at a time. Remaining priorities include snapping and exact reference alignment.
 Properties is now a nonmodal editing session with a single undo boundary. Cancel rolls back changes. Vertex gestures, numeric adjustments, moves and style changes are staged. Windows smoke tests passed.
+
+## Workspace redesign
+
+File commands and map tools now use separate rows. The task row changes for placement, Properties and map capture. The left pane manages objects and folders. The right pane groups selection, region, map, overlays and coordinate navigation. F1 shows controls. Properties offers Shape, Style and Details with live preview, numeric transforms and measurements. OK creates a single history step, Cancel restores geometry and style. Within Properties undo is for geometry only. Simple KML/KMZ descriptions and polygon fills round-trip.
+
+QA covers six core tests plus smoke_editor.py, smoke_drawing.py and smoke_vertices.py. Checks include new vertex insertion after a selected point, right-click deletion, Esc, restoration of styling, accepted edits and undo. Visual review at 1380 × 860 and 1100 × 680 in Windows Qt. Real drawing usability and Google Earth Pro side-by-side comparison still need evaluation.

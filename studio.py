@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
-    QColorDialog,
     QDialog,
     QDoubleSpinBox,
     QFileDialog,
@@ -48,7 +47,7 @@ import studio_core as core
 from sketch import Sketch
 from vertices import Editor
 from viewport import Map, degrees, world
-from widgets import button, combo, icon, label, number, panel, row, theme
+from widgets import button, combo, flexible, icon, label, number, panel, row, theme
 
 
 def crs_options(codes):
@@ -99,25 +98,27 @@ class Studio(QMainWindow):
         self.map.changed.connect(self.sync)
         self.map.message.connect(self.say)
         self.split = QSplitter()
-        self.split.setHandleWidth(3)
+        self.split.setHandleWidth(2)
         self.setCentralWidget(self.split)
         self.left, l = panel()
         self.left.setMinimumWidth(184)
         self.split.addWidget(self.left)
         self.split.addWidget(self.map)
         self.side = QStackedWidget()
-        self.side.setMinimumWidth(263)
+        self.side.setMinimumWidth(275)
         self.split.addWidget(self.side)
         self.split.setStretchFactor(1, 1)
-        self.split.setSizes([260, 830, 290])
+        self.split.setSizes([265, 800, 315])
         self.split.setChildrenCollapsible(False)
-        self.count = label("0")
+        self.count = label("0", "count")
         l.addLayout(row(label("Objects", "head"), None, self.count))
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Filter files, layers or objects")
+        self.filter.setPlaceholderText("Find an object, file or layer")
+        self.filter.setClearButtonEnabled(True)
+        self.organize = button("Move to…", self.to_folder)
         l.addWidget(self.filter)
         l.addLayout(
-            row(button("+ Folder", self.add_folder), button("Move to…", self.to_folder))
+            row(button("New folder", self.add_folder, "", "folder"), self.organize)
         )
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
@@ -132,34 +133,42 @@ class Studio(QMainWindow):
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.context)
         self.filter.textChanged.connect(self.filter_tree)
-        self.empty = label(
-            "Import DWG, DXF, KML or KMZ"
-            if dwg.available()
-            else "Import DXF, KML or KMZ",
-            "head",
-            True,
-        )
-        self.empty.setAlignment(Qt.AlignCenter)
-        l.addSpacing(5)
-        l.addWidget(self.empty)
+        self.empty = label("Add your first file", "head")
         self.help = label(
-            "Drop files on the map or use Import. Each drawing keeps its own coordinate system.",
+            "Drop a drawing on the map or choose Import. You can also draw with the tools above the map.",
             "muted",
             True,
         )
-        l.addWidget(self.help)
-        l.addWidget(self.tree, 1)
-        layers.install(self, l)
-        l.addLayout(
-            row(
-                button("Show all", lambda: self.batch("visible", True, True)),
-                button("Unlock all", lambda: self.batch("locked", False, True)),
+        self.welcome, blank = panel()
+        blank.setContentsMargins(4, 20, 4, 4)
+        blank.addWidget(self.empty)
+        blank.addWidget(self.help)
+        blank.addWidget(button("Import files…", self.browse, "", "import"))
+        blank.addWidget(
+            label(
+                "DWG  /  DXF  /  KML  /  KMZ"
+                if dwg.available()
+                else "DXF  /  KML  /  KMZ",
+                "muted",
             )
         )
-        l.addWidget(button("Import reports", self.report))
+        l.addWidget(self.welcome)
+        l.addWidget(self.tree, 1)
+        self.guide = label(
+            "Double-click to zoom. Right-click for Properties. Use Ctrl to select multiple objects.",
+            "guide",
+            True,
+        )
+        l.addWidget(self.guide)
+        self.all_visible = button("Show all", lambda: self.batch("visible", True, True))
+        self.all_open = button("Unlock all", lambda: self.batch("locked", False, True))
+        l.addLayout(row(self.all_visible, self.all_open))
+        self.reports_btn = button("Import reports", self.report, "flat", "report")
+        l.addWidget(self.reports_btn)
         self.props, p = panel()
         self.add_page(self.props)
-        p.addWidget(label("Inspector", "head"))
+        self.inspector = label("Selection", "head")
+        p.addWidget(self.inspector)
         self.summary = label("", "muted", True)
         self.summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
         p.addWidget(self.summary)
@@ -199,7 +208,7 @@ class Studio(QMainWindow):
         v.addWidget(button("Apply adjustment", self.apply, "primary"))
         v.addWidget(button("Reset selected geometry", self.reset))
         p.addWidget(self.edit)
-        p.addWidget(label("MAP VIEW", "section"))
+        p.addWidget(label("Map settings", "head"))
         self.back = combo(
             [
                 ("Street  ·  OpenStreetMap", True),
@@ -209,13 +218,15 @@ class Studio(QMainWindow):
         )
         self.back.setCurrentIndex(0 if self.map.online else 1)
         self.back.currentIndexChanged.connect(self.basemap)
-        p.addWidget(self.back)
+        layers.install(self, p)
         if self.settings.value("satellite", False, type=bool):
             self.back.setCurrentIndex(2)
+        p.addWidget(label("GO TO COORDINATES", "section"))
         self.go = QLineEdit()
         self.go.setPlaceholderText("Latitude, longitude")
         self.go.returnPressed.connect(self.locate)
         p.addLayout(row(self.go, button("Go", self.locate)))
+        p.addWidget(label("DISPLAY", "section"))
         for title, key in [
             ("Coordinate grid", "grid"),
             ("Show original outlines", "compare"),
@@ -226,7 +237,7 @@ class Studio(QMainWindow):
         p.addStretch()
         p.addWidget(
             label(
-                "Visual alignment only. Check against known control points before relying on positions.",
+                "For visual alignment. Verify positions against control points.",
                 "muted",
                 True,
             )
@@ -235,12 +246,13 @@ class Studio(QMainWindow):
         self.sketch = Sketch(self)
         self.editor = Editor(self)
         self.status = label("")
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.coords = label("Latitude, longitude")
         self.mode = label("Select")
         self.statusBar().addWidget(self.status, 1)
         for w in [self.mode, self.coords, label("WGS 84  ·  ↑ N")]:
             self.statusBar().addPermanentWidget(w)
-        self.coords.setMinimumWidth(160)
+        self.coords.setMinimumWidth(202)
         self.map.cursorAt.connect(self.coords.setText)
         self.map.moved.connect(self.transform)
         self.setAcceptDrops(True)
@@ -256,15 +268,21 @@ class Studio(QMainWindow):
 
     def toolbar(self):
         bar = QToolBar()
+        bar.setObjectName("mast")
         bar.setMovable(False)
         self.addToolBar(bar)
         self.bar = bar
 
         def tool(name, text, fn, tip, style="flat"):
             w = button(text, fn, style, name, tip)
+            w.setProperty("mast", True)
+            w.setIcon(icon(name, "#f4fbff"))
             bar.addWidget(w)
             return w
 
+        logo = label("")
+        logo.setPixmap(icon("logo", "#63dfc3").pixmap(27, 27))
+        bar.addWidget(logo)
         bar.addWidget(label("Geo Studio", "brand"))
         tool("import", "Import", self.browse, "Import drawings  ·  Ctrl+I", "primary")
         self.out = tool(
@@ -273,24 +291,21 @@ class Studio(QMainWindow):
             self.export,
             "Convert all, visible or selected objects  ·  Ctrl+E",
         )
-        tool("open", "", self.open_project, "Open workspace  ·  Ctrl+O")
-        tool("save", "", self.save_project, "Save workspace as  ·  Ctrl+S")
+        tool("open", "Open", self.open_project, "Open workspace  ·  Ctrl+O")
+        tool("save", "Save", self.save_project, "Save workspace as  ·  Ctrl+S")
         bar.addSeparator()
         self.undo = tool("undo", "", lambda: self.history(False), "Undo  ·  Ctrl+Z")
         self.redo = tool("redo", "", lambda: self.history(True), "Redo  ·  Ctrl+Y")
         bar.addSeparator()
-        self.select = tool(
-            "select", "Select", lambda: self.set_move(False), "Select objects  ·  V"
+        self.select = button(
+            "Select",
+            lambda: self.set_move(False),
+            "flat",
+            "select",
+            "Select objects · V",
         )
-        self.move = tool(
-            "move", "Move", lambda: self.set_move(True), "Drag selected geometry  ·  M"
-        )
-        for w in [self.select, self.move]:
-            w.setCheckable(True)
+        self.select.setCheckable(True)
         self.select.setChecked(True)
-        tool("fit", "", self.fit, "Fit visible geometry  ·  F")
-        tool("minus", "", lambda: self.map.zoom_by(-1), "Zoom out")
-        tool("plus", "", lambda: self.map.zoom_by(1), "Zoom in")
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         bar.addWidget(spacer)
@@ -299,7 +314,7 @@ class Studio(QMainWindow):
             "Vicinity map",
             self.capture,
             "Frame and compose a map sheet",
-            "primary",
+            "flat",
         )
         tool(
             "left",
@@ -314,6 +329,7 @@ class Studio(QMainWindow):
             "Toggle inspector",
         )
         tool("theme", "", self.night, "Toggle light and dark themes")
+        tool("help", "", self.help_dialog, "Keyboard shortcuts and map controls · F1")
         for key, redo in [("Ctrl+Z", False), ("Ctrl+Y", True)]:
             QShortcut(
                 QKeySequence(key),
@@ -325,6 +341,7 @@ class Studio(QMainWindow):
                 ),
             )
         for key, fn in [
+            ("F1", self.help_dialog),
             ("Alt+Return", self.editor_open),
             ("Ctrl+I", self.browse),
             ("Ctrl+S", self.save_project),
@@ -337,6 +354,15 @@ class Studio(QMainWindow):
             ("Escape", self.escape),
         ]:
             QShortcut(QKeySequence(key), self, activated=lambda f=fn: self.shortcut(f))
+
+    def help_dialog(self):
+        QMessageBox.information(
+            self,
+            "Geo Studio controls",
+            "WORKSPACE\nCtrl+I   Import files      Ctrl+E   Export geometry\nCtrl+O   Open workspace      Ctrl+S   Save as\nCtrl+Z   Undo      Ctrl+Y   Redo\n\n"
+            "MAP\nWheel to zoom. Right-drag to pan in any tool.\nF   Fit visible objects      V   Select      Ctrl+A   Select all\nDouble-click an explorer entry to zoom to it.\n\n"
+            "PROPERTIES\nRight-click an object or use Alt+Enter to edit.\nDrag a handle to move it. Click a vertex, then click\nwhere the next vertex should go. Right-click a handle\nto delete it. Ctrl-click selects several handles.\nOK saves the edit. Esc discards it.",
+        )
 
     def editor_open(self):
         self.editor.properties()
@@ -421,17 +447,11 @@ class Studio(QMainWindow):
             return self.editor.properties(True)
         self.editor.stop()
         self.sketch.stop()
-        if value and not self.map.items:
-            return
-        self.map.move_mode = value
-        self.select.setChecked(not value)
-        self.move.setChecked(value)
+        self.map.move_mode = False
+        self.select.setChecked(True)
+
         self.sync()
-        self.say(
-            "Drag a selected object to move  ·  Esc cancels"
-            if value
-            else "Ctrl-click for multiple objects"
-        )
+        self.say("Ctrl-click for multiple objects · Right-click for Properties")
 
     def chosen(self):
         return [self.map.items[i] for i in sorted(self.map.selected)]
@@ -579,7 +599,6 @@ class Studio(QMainWindow):
                 for i in m.selected:
                     self.nodes[i].setSelected(True)
 
-        self.editor.sync()
         self.sketch.fit.setEnabled(bool(m.selected))
         self.empty.setVisible(not m.items and not self.folders)
         self.help.setVisible(not m.items and not self.folders)
@@ -587,8 +606,21 @@ class Studio(QMainWindow):
         self.undo.setEnabled(bool(self.past))
         self.redo.setEnabled(bool(self.future))
         self.out.setEnabled(bool(m.items))
-        self.move.setEnabled(bool(m.selected))
+        self.welcome.setVisible(not m.items and not self.folders)
+        self.filter.setVisible(bool(m.items or self.folders))
+        self.organize.setEnabled(bool(m.selected))
+        self.guide.setVisible(bool(m.items))
+        self.all_visible.setVisible(any(not s.visible for s in m.items))
+        self.all_open.setVisible(any(s.locked for s in m.items))
+        self.reports_btn.setVisible(bool(self.reports))
+        self.summary.setVisible(bool(m.selected))
+        self.inspector.setVisible(bool(m.selected))
+        self.inspector.setText(
+            "Selection" if len(m.selected) == 1 else f"{len(m.selected)} selected"
+        )
         self.edit.setVisible(bool(m.selected))
+        if m.selected and not self.editor.active:
+            self.side.widget(0).verticalScrollBar().setValue(0)
         self.mode.setText(
             ("Move" if m.move_mode else "Select")
             + f"  ·  {len(m.selected)} selected    "
@@ -602,7 +634,10 @@ class Studio(QMainWindow):
             if len(shapes) == 1:
                 s = shapes[0]
                 x, y, z = s.pts[0]
-                text = f"{s.name}  ·  {s.kind}\n{Path(s.source).name} / {s.layer}\n{s.crs}  ·  {len(s.pts)} vertices\nFirst  {y:.6f}, {x:.6f}  ·  Z {z:g}"
+                text = (
+                    f"{s.name}  ·  {s.kind.title()}\n{Path(s.source).name} / {s.layer}\n{s.crs}  ·  {len(s.pts)} vertices"
+                    + (f"\n{y:.6f}, {x:.6f}  ·  Z {z:g}" if len(s.pts) == 1 else "")
+                )
                 if len(s.pts) > 1:
                     xs, ys, _ = zip(*s.pts)
                     if s.kind == "POLYGON":
@@ -612,6 +647,7 @@ class Studio(QMainWindow):
                         text += f"\n{core.GEOD.line_length(xs, ys):,.2f} m length"
             self.summary.setToolTip(text)
         self.summary.setText(text)
+        self.editor.sync()
         m.update()
 
     def batch(self, prop, value, all_items=False):
@@ -622,33 +658,22 @@ class Studio(QMainWindow):
                 setattr(s, prop, value)
             self.rebuild()
 
-    def colour(self):
-        c = QColorDialog.getColor(QColor(self.chosen()[0].color), self)
-        if c.isValid():
-            self.batch("color", c.name())
-
-    def rename(self):
-        if len(self.chosen()) != 1:
-            return self.fail("Select one object to rename.")
-        name, ok = QInputDialog.getText(
-            self, "Rename", "Object name", text=self.chosen()[0].name
-        )
-        if ok and name.strip():
-            self.batch("name", name.strip())
-
     def context(self, pos):
         n = self.tree.itemAt(pos)
         if not n:
             return
         menu = QMenu(self)
-        if len(n.ids) == 1:
+        if not n.ids:
+            return
+        if not set(n.ids).issubset(self.map.selected):
             self.map.selected = set(n.ids)
             self.sync()
-            if self.chosen():
-                self.editor.actions(menu)
+        if self.chosen():
+            self.editor.actions(menu)
         menu.addAction(
             "Zoom to objects", lambda: self.map.fit([self.map.items[i] for i in n.ids])
         )
+
         if self.chosen():
             menu.addAction("Select same type", self.similar)
             menu.addAction("Hide selected", lambda: self.batch("visible", False))
@@ -669,7 +694,7 @@ class Studio(QMainWindow):
         self.sync()
 
     def transform(self, x, y, angle=0, scale=1):
-        if not self.map.selected:
+        if not self.map.selected or not self.editor.active:
             return
         if self.editor.index is not None and self.editor.ids:
             try:
@@ -684,14 +709,11 @@ class Studio(QMainWindow):
             return self.fail(
                 "Adjustment exceeds the map limits. Try smaller values.", str(e)
             )
-        if self.editor.active:
-            self.editor.record()
-        else:
-            self.record()
+        self.editor.record()
         for s, p in zip(shapes, pts):
             s.pts = p
         self.sync()
-        self.say(f"Adjusted {len(shapes)} objects  ·  Ctrl+Z to undo")
+        self.say("Preview updated · OK to save or Ctrl+Z to undo")
 
     def apply(self):
         if (
@@ -829,21 +851,27 @@ class Studio(QMainWindow):
         )
         p.addWidget(self.factor)
         self.anchor = QLineEdit()
-        self.anchor.setEnabled(False)
+        self.anchor.hide()
         self.anchor.setPlaceholderText("Local centre · lat, lon")
         p.addWidget(self.anchor)
         self.anchor.returnPressed.connect(self.preview)
-        p.addWidget(button("Refresh at coordinates / centre", self.preview))
+        self.refresh_local = button("Place at coordinates or map centre", self.preview)
+        p.addWidget(self.refresh_local)
+        self.refresh_local.hide()
         self.note = label(
-            "Choose a known system or pan to a location and choose Local. Verify the placement against reference data.",
-            "muted",
+            "Choose a source grid or select Local to position the drawing manually.",
+            "guide",
             True,
         )
         p.addWidget(self.note)
         self.confirm = button("Confirm placement", self.confirm_dxf, "primary")
         self.confirm.setEnabled(False)
-        p.addWidget(self.confirm)
-        p.addWidget(button("Skip drawing", self.skip))
+        self.task_bar(
+            "Locate drawing",
+            "Verify the preview before importing.",
+            button("Skip drawing", self.skip),
+            self.confirm,
+        )
         p.addStretch()
         if not d.units or d.units.lower() in ("unitless", "none", "unspecified"):
             self.factor.setItemText(0, "Unspecified - assume metres")
@@ -854,22 +882,41 @@ class Studio(QMainWindow):
         self.side.setCurrentIndex(1)
         self.say("Choose how to interpret source coordinates")
 
+    def task_bar(self, title, subtitle, cancel, done):
+        self.task = QToolBar()
+        self.task.setObjectName("tools")
+        self.task.setMovable(False)
+        self.insertToolBar(self.sketch.bar, self.task)
+        for widget in [
+            label(title + "   ", "head"),
+            label(subtitle),
+            flexible(),
+            cancel,
+            done,
+        ]:
+            self.task.addWidget(widget)
+        self.task.show()
+
     def start_panel(self):
         self.editor.stop()
         self.sketch.stop()
         self.side.show()
         self.bar.setDisabled(True)
-        self.sketch.bar.setDisabled(True)
+        self.sketch.bar.hide()
         self.left.setDisabled(True)
 
     def end_panel(self):
+        if getattr(self, "task", None):
+            self.removeToolBar(self.task)
+            self.task.deleteLater()
+            self.task = None
         child = self.side.widget(1)
         self.side.removeWidget(child)
         child.deleteLater()
         self.bar.setEnabled(True)
-        self.sketch.bar.setEnabled(True)
+        self.sketch.bar.show()
         self.left.setEnabled(True)
-        self.map.move_mode = self.move.isChecked()
+        self.map.move_mode = False
         self.map.preview = []
         self.map.frame = None
         self.map.cancel()
@@ -885,8 +932,13 @@ class Studio(QMainWindow):
         self.confirm.setEnabled(False)
         self.chosen_code.setText(self.system.currentText() if code else "")
         self.factor.setEnabled(code != 4326)
-        self.anchor.setEnabled(code == 0)
+        self.anchor.setVisible(code == 0)
+        self.refresh_local.setVisible(code == 0)
+        self.factor.setVisible(code != 4326)
         if code is None:
+            self.note.setText(
+                "Choose a source grid or select Local to position the drawing manually."
+            )
             return
         try:
             anchor = None
@@ -972,13 +1024,18 @@ class Studio(QMainWindow):
     def export(self):
         dlg = QDialog(self)
         dlg.setWindowTitle("Export geometry")
-        dlg.setMinimumWidth(408)
+        dlg.setMinimumWidth(445)
         b = QVBoxLayout(dlg)
-        b.addWidget(label("Convert geometry", "head"))
+        b.setContentsMargins(21, 18, 21, 18)
+        b.setSpacing(9)
+        b.addWidget(label("Export geometry", "head"))
         scope = combo(
             [
-                ("All objects", "all"),
-                ("Visible objects", "visible"),
+                (f"All objects ({len(self.map.items)})", "all"),
+                (
+                    f"Visible objects ({sum(s.visible for s in self.map.items)})",
+                    "visible",
+                ),
                 (f"Selected objects ({len(self.chosen())})", "selected"),
             ]
         )
@@ -1000,12 +1057,14 @@ class Studio(QMainWindow):
         ]:
             b.addWidget(label(title, "section"))
             b.addWidget(w)
-        info = label("", "muted", True)
+        info = label("", "guide", True)
+        info.setMinimumHeight(145)
         b.addWidget(info)
 
         def refresh():
             dxf = fmt.currentData() in ("dwg", "dxf")
-            zone.setEnabled(dxf)
+            zone.setVisible(dxf)
+            b.itemAt(b.indexOf(zone) - 1).widget().setVisible(dxf)
             info.setText(
                 (
                     "CAD 2018 · verify the destination zone. DWG requires your installed AutoCAD 2021. Layer names may be sanitized. Names, folders, fills, widths, locks and visibility do not transfer. Record the grid separately."
@@ -1017,7 +1076,12 @@ class Studio(QMainWindow):
 
         refresh()
         fmt.currentIndexChanged.connect(refresh)
-        b.addWidget(button("Choose destination…", dlg.accept, "primary"))
+        b.addLayout(
+            row(
+                button("Cancel", dlg.reject),
+                button("Choose destination…", dlg.accept, "primary", "export"),
+            )
+        )
         if not dlg.exec():
             return
         items = self.map.items
@@ -1162,6 +1226,11 @@ class Studio(QMainWindow):
                     and isinstance(s.color, str)
                     and len(s.color) == 7
                     and QColor(s.color).isValid()
+                    and isinstance(s.alpha, int)
+                    and 0 <= s.alpha <= 255
+                    and isinstance(s.description, str)
+                    and isinstance(s.fill, str)
+                    and (not s.fill or QColor(s.fill).isValid())
                     and 0 < s.width <= 20
                 ):
                     raise ValueError("Invalid workspace object")
