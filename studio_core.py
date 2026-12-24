@@ -7,6 +7,7 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 from xml.etree import ElementTree as ET
 import os
+import dwg
 import re
 import tempfile
 from defusedxml.ElementTree import fromstring
@@ -129,7 +130,7 @@ def read_dxf(path):
     doc = ezdxf.readfile(path)
     model = doc.modelspace()
     try:
-        factor = units.conversion_factor(doc.units, units.M)
+        factor = units.conversion_factor(doc.units, units.M) if doc.units else 1
     except Exception:
         factor = 1
     drawing = Drawing(
@@ -189,7 +190,11 @@ def read_dxf(path):
             aci = e.dxf.color
             if aci == 256 and table:
                 aci = table.color
-            rgb = e.rgb or (colors.aci2rgb(aci) if 0 < aci < 256 else None)
+            rgb = (
+                e.rgb
+                or (table.rgb if table and e.dxf.color == 256 else None)
+                or (colors.aci2rgb(aci) if 0 < aci < 256 else None)
+            )
             color = "#%02x%02x%02x" % tuple(rgb) if rgb else DEFAULT
             drawing.shapes.append(
                 Shape(
@@ -315,9 +320,20 @@ def read_kml(path):
 def read(path):
     path = Path(path).resolve()
     suffix = path.suffix.lower()
-    if suffix not in (".kml", ".kmz", ".dxf"):
+    if suffix not in (".kml", ".kmz", ".dxf", ".dwg"):
         raise ValueError("Import DXF, KML or KMZ. For DWG, save a DXF copy first.")
-    drawing = read_dxf(path) if suffix == ".dxf" else read_kml(path)
+    if suffix == ".dwg":
+        if not path.exists():
+            raise ValueError("DWG file not found")
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder) / "bridge.dxf"
+            dwg.run(path, tmp)
+            drawing = read_dxf(tmp)
+            drawing.issues.append(
+                "Imported via AutoCAD 2021. External references are not loaded into the editor."
+            )
+    else:
+        drawing = read_dxf(path) if suffix == ".dxf" else read_kml(path)
     if not drawing.shapes:
         raise ValueError("No supported geometry. " + " ".join(drawing.issues[:5]))
     for s in drawing.shapes:
@@ -379,10 +395,10 @@ def write_dxf(path, shapes, code):
         if s.layer not in names:
             base = re.sub(r'[<>/\\":;?*|=,\x00-\x1f]', "_", s.layer)[:230] or "Objects"
             layer = base
+            counter = 1
             while layer.lower() in (v.lower() for v in names.values()):
-                layer = base + "_" + str(len(names)) + "_" + str(len(layer))
-                if layer in names.values():
-                    layer += "_"
+                counter += 1
+                layer = f"{base}_{counter}"
             names[s.layer] = layer
             if layer not in doc.layers:
                 doc.layers.add(layer)
@@ -394,7 +410,11 @@ def write_dxf(path, shapes, code):
         elif s.kind == "LINE" and len(pts) == 2:
             model.add_line(*pts, dxfattribs=attrs)
         else:
-            model.add_polyline3d(pts, close=s.kind == "POLYGON", dxfattribs=attrs)
+            poly = model.add_polyline3d(
+                pts, close=s.kind == "POLYGON", dxfattribs=attrs
+            )
+            for vertex in poly.vertices:
+                vertex.dxf.true_color = attrs["true_color"]
     doc.saveas(path)
 
 
@@ -422,11 +442,16 @@ def atomic(path, writer, sources=()):
 
 def export(path, shapes, code=32651, sources=()):
     ext = Path(path).suffix.lower()
-    if not shapes or ext not in (".dxf", ".kml", ".kmz"):
+    if not shapes or ext not in (".dxf", ".kml", ".kmz", ".dwg"):
         raise ValueError("Select objects and a supported output format.")
 
     def write(tmp):
-        if ext == ".dxf":
+        if ext == ".dwg":
+            with tempfile.TemporaryDirectory() as folder:
+                bridge = Path(folder) / "bridge.dxf"
+                write_dxf(bridge, shapes, code)
+                dwg.run(bridge, tmp)
+        elif ext == ".dxf":
             write_dxf(tmp, shapes, code)
         else:
             write_kml(tmp, shapes, ext == ".kmz")

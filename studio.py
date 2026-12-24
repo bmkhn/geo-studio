@@ -1,3 +1,4 @@
+import dwg
 import sys, json, traceback
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -91,7 +92,13 @@ class Studio(QMainWindow):
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.context)
         self.filter.textChanged.connect(self.filter_tree)
-        self.empty = label("Import DXF, KML or KMZ", "head", True)
+        self.empty = label(
+            "Import DWG, DXF, KML or KMZ"
+            if dwg.available()
+            else "Import DXF, KML or KMZ",
+            "head",
+            True,
+        )
         self.empty.setAlignment(Qt.AlignCenter)
         l.addSpacing(5)
         l.addWidget(self.empty)
@@ -235,7 +242,13 @@ class Studio(QMainWindow):
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         bar.addWidget(spacer)
-
+        tool(
+            "map",
+            "Vicinity map",
+            self.capture,
+            "Frame and compose a map sheet",
+            "primary",
+        )
         tool(
             "left",
             "",
@@ -322,6 +335,8 @@ class Studio(QMainWindow):
         self.map.fit(self.chosen())
 
     def set_move(self, value):
+        if value and not self.map.items:
+            return
         self.map.move_mode = value
         self.select.setChecked(not value)
         self.move.setChecked(value)
@@ -434,6 +449,7 @@ class Studio(QMainWindow):
         self.undo.setEnabled(bool(self.past))
         self.redo.setEnabled(bool(self.future))
         self.out.setEnabled(bool(m.items))
+        self.move.setEnabled(bool(m.items))
         self.edit.setVisible(bool(m.selected))
         self.mode.setText(
             ("Move" if m.move_mode else "Select")
@@ -592,7 +608,9 @@ class Studio(QMainWindow):
                 self,
                 "Import geometry",
                 self.settings.value("dir", ""),
-                "Geometry (*.dxf *.kml *.kmz)",
+                "Geometry (*.dxf *.kml *.kmz *.dwg)"
+                if dwg.available()
+                else "Geometry (*.dxf *.kml *.kmz)",
             )[0]
         )
         self.next_file()
@@ -639,6 +657,11 @@ class Studio(QMainWindow):
             + crs_options(codes)
         )
         p.addWidget(self.system)
+        self.system.setToolTip(
+            "EPSG codes ranked by drawing extent. Verify the drawing source."
+        )
+        self.chosen_code = label("", "muted", True)
+        p.addWidget(self.chosen_code)
         self.factor = combo(
             [
                 (f"Drawing units · {d.units} (×{d.factor:g})", d.factor),
@@ -650,6 +673,7 @@ class Studio(QMainWindow):
         )
         p.addWidget(self.factor)
         self.anchor = QLineEdit()
+        self.anchor.setEnabled(False)
         self.anchor.setPlaceholderText("Local centre · lat, lon")
         p.addWidget(self.anchor)
         self.anchor.returnPressed.connect(self.preview)
@@ -665,6 +689,8 @@ class Studio(QMainWindow):
         p.addWidget(self.confirm)
         p.addWidget(button("Skip drawing", self.skip))
         p.addStretch()
+        if not d.units or d.units.lower() in ("unitless", "none", "unspecified"):
+            self.factor.setItemText(0, "Unspecified - assume metres")
         self.system.currentIndexChanged.connect(self.preview)
         self.factor.currentIndexChanged.connect(self.preview)
         self.anchor.textEdited.connect(lambda: self.confirm.setEnabled(False))
@@ -686,6 +712,8 @@ class Studio(QMainWindow):
         self.map.move_mode = self.move.isChecked()
         self.map.preview = []
         self.map.frame = None
+        self.map.cancel()
+        self.say("Ready")
         self.placing = None
         self.sheet_mode = False
         self.map.update()
@@ -695,6 +723,7 @@ class Studio(QMainWindow):
         self.map.preview = []
         self.map.update()
         self.confirm.setEnabled(False)
+        self.chosen_code.setText(self.system.currentText() if code else "")
         self.factor.setEnabled(code != 4326)
         self.anchor.setEnabled(code == 0)
         if code is None:
@@ -789,7 +818,12 @@ class Studio(QMainWindow):
                 (f"Selected objects ({len(self.chosen())})", "selected"),
             ]
         )
-        fmt = combo([(s.upper(), s) for s in ["kmz", "kml", "dxf"]])
+        fmt = combo(
+            [
+                (s.upper(), s)
+                for s in ["kmz", "kml", "dxf"] + (["dwg"] if dwg.available() else [])
+            ]
+        )
         fmt.setCurrentText(self.settings.value("format", "KMZ"))
         zone = combo(crs_options(core.ZONES[:-1]))
         zone.setCurrentIndex(
@@ -798,7 +832,7 @@ class Studio(QMainWindow):
         for title, w in [
             ("INCLUDE", scope),
             ("FORMAT", fmt),
-            ("DXF GRID · METRES", zone),
+            ("CAD GRID · METRES", zone),
         ]:
             b.addWidget(label(title, "section"))
             b.addWidget(w)
@@ -806,11 +840,11 @@ class Studio(QMainWindow):
         b.addWidget(info)
 
         def refresh():
-            dxf = fmt.currentData() == "dxf"
+            dxf = fmt.currentData() in ("dwg", "dxf")
             zone.setEnabled(dxf)
             info.setText(
                 (
-                    "DXF 2018 · verify the destination zone. Layer names may be sanitized. Names, folders, fills, widths, locks and visibility do not transfer. Record the grid separately."
+                    "CAD 2018 · verify the destination zone. DWG requires your installed AutoCAD 2021. Layer names may be sanitized. Names, folders, fills, widths, locks and visibility do not transfer. Record the grid separately."
                     if dxf
                     else "WGS 84 · Text becomes named points. Styles are simplified and nonzero heights treated as absolute metres."
                 )
@@ -831,6 +865,27 @@ class Studio(QMainWindow):
             return self.fail("There are no objects in that selection.")
         ext = fmt.currentData()
         code = zone.currentData()
+        if ext in ("dwg", "dxf"):
+            region = core.CRS(code).area_of_use
+            if any(
+                not (
+                    region.west <= x <= region.east
+                    and region.south <= y <= region.north
+                )
+                for item in items
+                for x, y, _ in item.pts
+            ):
+                if (
+                    QMessageBox.question(
+                        self,
+                        "Outside destination grid",
+                        f"Some objects fall outside the recommended extent of EPSG:{code}. Proceed with this grid?",
+                        QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.No,
+                    )
+                    != QMessageBox.Yes
+                ):
+                    return
         first = Path(items[0].source)
         path = QFileDialog.getSaveFileName(
             self,
@@ -844,7 +899,7 @@ class Studio(QMainWindow):
             return self.fail("Use the selected file extension.")
         self.settings.setValue("format", fmt.currentText())
         self.settings.setValue("zone", code)
-        crs = code if ext == "dxf" else 4326
+        crs = code if ext in ("dwg", "dxf") else 4326
 
         def done(_):
             self.say(f"Exported {len(items)} objects  ·  EPSG:{crs}  ·  {path}")
@@ -918,8 +973,21 @@ class Studio(QMainWindow):
                 raise ValueError("Unsupported version")
             items = [core.Shape(**s) for s in data["items"]]
             for s in items:
+                if not (
+                    isinstance(s.source, str)
+                    and isinstance(s.name, str)
+                    and isinstance(s.layer, str)
+                    and isinstance(s.crs, str)
+                    and s.kind in ("LINE", "POINT", "POLYGON", "TEXT")
+                    and isinstance(s.color, str)
+                    and len(s.color) == 7
+                    and QColor(s.color).isValid()
+                    and 0 < s.width <= 20
+                ):
+                    raise ValueError("Invalid workspace object")
                 for pts in [s.original, s.pts]:
                     core.validate(s.kind, [tuple(p) for p in core.check(pts)])
+            core.check([(*data["at"], 0)])
             at = world(*data["at"])
             zoom = min(24, max(1, float(data["zoom"])))
             sources = set(data["sources"]) | {s.source for s in items}
@@ -939,6 +1007,15 @@ class Studio(QMainWindow):
         if self.busy or not self.discard():
             e.ignore()
 
+    def capture(self):
+        from sheet import capture_panel
+
+        self.sheet_mode = True
+        self.start_panel()
+        self.add_page(capture_panel(self))
+        self.side.setCurrentIndex(1)
+
+
 def main():
     app = QApplication(sys.argv)
     app.setOrganizationName("StandaloneTool")
@@ -951,4 +1028,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

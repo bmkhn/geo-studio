@@ -251,7 +251,7 @@ class Map(QWidget):
         off = self.middle() - self.at * s
         return QTransform(s, 0, 0, s, off.x(), off.y())
 
-    def background(self, p, region):
+    def background(self, p, region, sheet):
         tr = self.projection()
         extent = tr.inverted()[0].mapRect(region)
         p.fillRect(region, QColor("#bcdce7"))
@@ -261,6 +261,8 @@ class Map(QWidget):
             if box.intersects(extent):
                 p.drawPolygon(tr.map(poly))
         self.missing = False
+        if sheet and not QRectF(0, 0, 1, 1).contains(extent):
+            self.missing = True
         keys = set()
         if self.online:
             z = min(19, int(self.zoom))
@@ -282,10 +284,10 @@ class Map(QWidget):
                         )
                     else:
                         self.missing = True
-        if keys != self.tiles.active:
+        if not sheet and keys != self.tiles.active:
             self.tiles.active = keys
             self.tiles.timer.start(180)
-        if self.grid or not self.online:
+        if self.grid:
             p.setPen(QPen(QColor(33, 83, 112, 58), 1))
             step = 2 ** math.floor(math.log2(170 / self.size_px)) * self.size_px
             off = tr.map(QPointF())
@@ -348,7 +350,7 @@ class Map(QWidget):
         p.save()
         p.setClipRect(region)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        self.background(p, region)
+        self.background(p, region, sheet)
         if not sheet:
             self.hits = {}
         if len(self.geometry_cache) > len(self.items) * 3 + 100:
@@ -439,6 +441,8 @@ class Map(QWidget):
         self.drag = "pan"
         if e.button() != Qt.LeftButton:
             return
+        if self.preview:
+            return
         if self.frame:
             self.before = QRectF(self.frame)
             if (pos - self.frame.bottomRight()).manhattanLength() < 20:
@@ -463,6 +467,16 @@ class Map(QWidget):
         x, y = self.coord(pos)
         self.cursorAt.emit(f"{y:.6f}°,  {x:.6f}°")
         if not self.drag:
+            if self.frame:
+                self.setCursor(
+                    Qt.SizeFDiagCursor
+                    if (pos - self.frame.bottomRight()).manhattanLength() < 20
+                    else Qt.SizeAllCursor
+                    if self.frame.contains(pos)
+                    else Qt.OpenHandCursor
+                )
+            else:
+                self.setCursor(Qt.SizeAllCursor if self.move_mode else Qt.ArrowCursor)
             return
         delta = pos - self.start
         if self.drag == "move":
