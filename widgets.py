@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 PATHS = {
+    "edit": "M4 16L17 3l4 4L8 20l-5 1zM14 6l4 4M13 21h8",
     "import": "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
     "export": "M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5",
     "undo": "M4 10h10a6 6 0 0 1 0 12h-4M9 5l-5 5 5 5",

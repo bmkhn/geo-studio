@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory() as folder:
     QTest.mouseRelease(w.map, Qt.LeftButton, pos=p + QPoint(15, 10))
     assert old != w.chosen()[0].pts
     print("drag passed")
-    w.set_move(False)
+    w.editor.finish(True)
     from PySide6.QtCore import QTimer
 
     def accept_output():

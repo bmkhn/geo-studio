@@ -173,7 +173,10 @@ class Studio(QMainWindow):
                 button("Hide", lambda: self.batch("visible", False)),
             )
         )
-        v.addLayout(row(button("Colour", self.colour), button("Rename", self.rename)))
+        self.adjustments = QWidget(self.props)
+        self.adjustments.hide()
+        v = QVBoxLayout(self.adjustments)
+        v.setContentsMargins(0, 0, 0, 0)
         v.addWidget(label("ADJUST GEOMETRY", "section"))
         v.addWidget(
             label(
@@ -311,13 +314,22 @@ class Studio(QMainWindow):
             "Toggle inspector",
         )
         tool("theme", "", self.night, "Toggle light and dark themes")
+        for key, redo in [("Ctrl+Z", False), ("Ctrl+Y", True)]:
+            QShortcut(
+                QKeySequence(key),
+                self,
+                activated=lambda r=redo: (
+                    self.editor.history(r)
+                    if self.editor.active
+                    else self.shortcut(lambda: self.history(r))
+                ),
+            )
         for key, fn in [
+            ("Alt+Return", self.editor_open),
             ("Ctrl+I", self.browse),
             ("Ctrl+S", self.save_project),
             ("Ctrl+O", self.open_project),
             ("Ctrl+E", self.export),
-            ("Ctrl+Z", lambda: self.history(False)),
-            ("Ctrl+Y", lambda: self.history(True)),
             ("Ctrl+A", self.select_all),
             ("F", self.fit),
             ("M", lambda: self.set_move(True)),
@@ -326,7 +338,14 @@ class Studio(QMainWindow):
         ]:
             QShortcut(QKeySequence(key), self, activated=lambda f=fn: self.shortcut(f))
 
+    def editor_open(self):
+        self.editor.properties()
+
     def shortcut(self, fn):
+        if self.editor.active:
+            if fn == self.escape:
+                self.editor.stop()
+            return
         if (
             self.busy
             or self.placing
@@ -337,7 +356,7 @@ class Studio(QMainWindow):
         fn()
 
     def escape(self):
-        if self.editor.index is not None:
+        if self.editor.active:
             self.editor.stop()
             self.sync()
             return
@@ -398,6 +417,8 @@ class Studio(QMainWindow):
         self.map.fit(self.chosen())
 
     def set_move(self, value):
+        if value:
+            return self.editor.properties(True)
         self.editor.stop()
         self.sketch.stop()
         if value and not self.map.items:
@@ -566,7 +587,7 @@ class Studio(QMainWindow):
         self.undo.setEnabled(bool(self.past))
         self.redo.setEnabled(bool(self.future))
         self.out.setEnabled(bool(m.items))
-        self.move.setEnabled(bool(m.items))
+        self.move.setEnabled(bool(m.selected))
         self.edit.setVisible(bool(m.selected))
         self.mode.setText(
             ("Move" if m.move_mode else "Select")
@@ -632,7 +653,6 @@ class Studio(QMainWindow):
             menu.addAction("Select same type", self.similar)
             menu.addAction("Hide selected", lambda: self.batch("visible", False))
             menu.addAction("Lock selected", lambda: self.batch("locked", True))
-            menu.addAction("Reset position", self.reset)
 
         def unlock():
             self.record()
@@ -651,11 +671,7 @@ class Studio(QMainWindow):
     def transform(self, x, y, angle=0, scale=1):
         if not self.map.selected:
             return
-        if self.editor.index is not None:
-            if not self.editor.ids:
-                return self.fail(
-                    "Select vertices first or leave vertex mode to adjust the whole object."
-                )
+        if self.editor.index is not None and self.editor.ids:
             try:
                 self.editor.commit(self.editor.transformed(x, y, angle, scale))
             except (RuntimeError, ValueError, ArithmeticError) as e:
@@ -668,7 +684,10 @@ class Studio(QMainWindow):
             return self.fail(
                 "Adjustment exceeds the map limits. Try smaller values.", str(e)
             )
-        self.record()
+        if self.editor.active:
+            self.editor.record()
+        else:
+            self.record()
         for s, p in zip(shapes, pts):
             s.pts = p
         self.sync()
@@ -693,8 +712,10 @@ class Studio(QMainWindow):
         self.scale.setValue(1)
 
     def reset(self):
-        self.editor.stop()
-        self.record()
+        if not self.editor.active:
+            return
+        self.editor.record()
+        self.editor.ids.clear()
         for s in self.chosen():
             s.pts = s.original
         self.sync()
@@ -727,7 +748,7 @@ class Studio(QMainWindow):
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls() and not (
-            self.busy or self.placing or self.sheet_mode
+            self.busy or self.placing or self.sheet_mode or self.editor.active
         ):
             e.acceptProposedAction()
 
@@ -1188,6 +1209,10 @@ class Studio(QMainWindow):
         self.say("Opened " + path)
 
     def closeEvent(self, e):
+        if self.editor.active:
+            e.ignore()
+            self.fail("Choose OK or Cancel in Properties before closing.")
+            return
         if self.busy or not self.discard():
             e.ignore()
 

@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QLineEdit
+from PySide6.QtWidgets import QApplication
 
 from studio import Studio
 from studio_core import Shape
@@ -43,9 +43,10 @@ pos = m.projection().map(world(*pts[0])).toPoint()
 assert m.hit(pos) == 0
 QTest.mouseClick(m, Qt.RightButton, pos=pos)
 
-assert "Edit vertices" in opened
+assert "Properties…" in opened
 e = w.editor
-e.toggle.click()
+e.props.click()
+s = e.shape
 assert e.index == 0
 a, b, c = [p.toPoint() for p in e.points()]
 QTest.mouseClick(m, Qt.LeftButton, pos=(a + b) / 2)
@@ -62,19 +63,22 @@ assert s.pts[0] != pts[0] and s.pts[2] == pts[2]
 before = s.pts
 w.transform(1, 1, 5, 1.01)
 assert before != s.pts and s.pts[2] == pts[2]
-w.history(False)
+e.history(False)
 assert m.items[0].pts == before
-
-
-def rename():
-    d = next(d for d in w.findChildren(QDialog) if d.isVisible())
-    d.findChild(QLineEdit).setText("Edited")
-    d.accept()
-
-
-QTimer.singleShot(50, rename)
+e.name.setText("Discard")
+e.finish(False)
+assert m.items[0].pts == pts and m.items[0].name == "Demo"
 e.properties()
+e.name.setText("Edited")
+w.grab().save(".work/properties.png")
+a, b, c = [p.toPoint() for p in e.points()]
+QTest.mouseClick(m, Qt.LeftButton, pos=a)
+QTest.mouseClick(m, Qt.LeftButton, pos=(a + b) / 2 + QPoint(0, 8))
+assert len(e.shape.pts) == 4
+QTest.mouseClick(m, Qt.RightButton, pos=e.points()[1].toPoint())
+assert len(e.shape.pts) == 3
+e.finish(True)
 assert m.items[0].name == "Edited"
-print(
-    "Palawan, right-click, insert/remove, multi-drag, transform, undo and properties passed"
-)
+w.history(False)
+assert m.items[0].name == "Demo"
+print("Properties, drag, insert, delete, cancel, OK, undo passed")

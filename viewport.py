@@ -470,11 +470,6 @@ class Map(QWidget):
         )
         p.setBrush(fill)
         p.drawPath(path)
-        if selected and len(pts) < 150:
-            p.setBrush(Qt.white)
-            p.setPen(QPen(QColor("#146ef0"), 1.6))
-            for point in poly:
-                p.drawEllipse(point, 3.5, 3.5)
         if (
             s.kind == "TEXT" or (s.kind == "POINT" and s.source == "Map drawings")
         ) and not original:
@@ -591,6 +586,17 @@ class Map(QWidget):
             ) or stroke.createStroke(path).contains(pos):
                 return i
 
+    def keyPressEvent(self, e):
+        if (
+            self.editor
+            and self.editor.active
+            and e.key() in (Qt.Key_Delete, Qt.Key_Backspace)
+        ):
+            if self.editor.delete.isEnabled():
+                self.editor.remove()
+            return
+        super().keyPressEvent(e)
+
     def mousePressEvent(self, e):
         pos = e.position()
         self.start = pos
@@ -617,6 +623,9 @@ class Map(QWidget):
             self.editor.press(e)
             return
         i = self.hit(pos)
+        if self.editor and self.editor.active:
+            self.drag = "move" if i in self.selected else "pan"
+            return
         if i is None:
             self.drag = "canvas"
             return
