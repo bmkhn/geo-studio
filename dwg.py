@@ -1,9 +1,9 @@
 """Optional sidecar. Only use an existing AutoCAD 2021 installation."""
 
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 
 CONSOLE = Path(r"C:\Program Files\Autodesk\AutoCAD 2021\accoreconsole.exe")
 

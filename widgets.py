@@ -1,7 +1,17 @@
-from PySide6.QtWidgets import *
-from PySide6.QtCore import Qt, QSize, QSettings
-from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QKeySequence, QShortcut
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QComboBox,
+    QDoubleSpinBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 PATHS = {
     "import": "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",

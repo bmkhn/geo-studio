@@ -1,6 +1,20 @@
 import tempfile
 import unittest
-from studio_core import *
+from pathlib import Path
+
+from studio_core import (
+    GEOD,
+    ZONES,
+    Drawing,
+    adjust,
+    candidates,
+    check,
+    convert,
+    export,
+    inside,
+    place,
+    read,
+)
 
 
 class Conversion(unittest.TestCase):

@@ -1,6 +1,20 @@
-from studio import *
 import tempfile
-from PySide6.QtCore import QPoint
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QTimer
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QMessageBox,
+    QPushButton,
+)
+
+import studio_core as core
+from studio import Studio
+from viewport import world
 
 Path(".work").mkdir(exist_ok=True)
 app = QApplication([])
@@ -44,10 +58,12 @@ with tempfile.TemporaryDirectory() as folder:
     assert w.chosen()[0].pts != before
     w.grab().save(".work/edit.png")
     print("editor passed")
-    from sheet import render, SIZES
+    from unittest.mock import patch
+
     from PySide6.QtGui import QImage
     from PySide6.QtTest import QTest
-    from unittest.mock import patch
+
+    from sheet import SIZES, render
 
     w.fit_selected()
     app.processEvents()
@@ -60,6 +76,26 @@ with tempfile.TemporaryDirectory() as folder:
     assert old != w.chosen()[0].pts
     print("drag passed")
     w.set_move(False)
+    from PySide6.QtCore import QTimer
+
+    def accept_output():
+        dlg = next(d for d in w.findChildren(QDialog) if d.isVisible())
+        dlg.accept()
+
+    output = Path(folder) / "adjusted.kmz"
+    QSettings().setValue("format", "KMZ")
+    with (
+        patch.object(QFileDialog, "getSaveFileName", return_value=(str(output), "")),
+        patch.object(QMessageBox, "information"),
+    ):
+        QTimer.singleShot(50, accept_output)
+        w.export()
+        for _ in range(200):
+            QTest.qWait(10)
+            if not w.busy:
+                break
+    assert not w.busy and len(core.read(output).shapes) == 2
+    print("KMZ export dialog passed")
     project = str(Path(folder) / "workspace.geostudio")
     with patch.object(QFileDialog, "getSaveFileName", return_value=(project, "")):
         w.save_project()
@@ -88,7 +124,25 @@ with tempfile.TemporaryDirectory() as folder:
         if i == 0:
             img.save(".work/sheet.png")
     print("workspace and 7 presets passed")
-    w.end_panel()
+    from sheet import compose
+
+    sizes.setCurrentIndex(0)
+    app.processEvents()
+    jpg = Path(folder) / "coverage.jpg"
+
+    def accept_sheet():
+        dlg = next(d for d in w.findChildren(QDialog) if d.isVisible())
+        next(
+            b
+            for b in dlg.findChildren(QPushButton)
+            if b.text().startswith("Export image")
+        ).click()
+
+    with patch.object(QFileDialog, "getSaveFileName", return_value=(str(jpg), "")):
+        QTimer.singleShot(150, accept_sheet)
+        compose(w, 1085, 740, False)
+    assert QImage(str(jpg)).size() == QSize(1085, 740)
+    print("composition and JPEG dialog passed")
     w.night()
     app.processEvents()
     w.grab().save(".work/dark.png")

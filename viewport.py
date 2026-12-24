@@ -1,24 +1,28 @@
 """North-up Web Mercator viewport. Metric editing lives in studio_core."""
 
-import gzip, json, math, time
+import gzip
+import json
+import math
+import time
 from collections import OrderedDict
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QPointF, QRectF, QTimer, QUrl, QStandardPaths, Signal
+from PySide6.QtCore import QPointF, QRectF, QStandardPaths, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
     QPainter,
     QPainterPath,
-    QPen,
-    QPolygonF,
-    QPixmap,
-    QTransform,
     QPainterPathStroker,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QTransform,
 )
-from PySide6.QtWidgets import QWidget
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
-from studio_core import bounds, GEOD, adjust, center
+from PySide6.QtWidgets import QWidget
+
+from studio_core import GEOD, adjust, bounds
 
 CREDIT = "© OpenStreetMap contributors · openstreetmap.org/copyright"
 LAND = "Natural Earth · regional outlines"

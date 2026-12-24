@@ -1,17 +1,19 @@
 """Geometry is XYZ. Geographic order is always longitude, latitude, height."""
 
-from dataclasses import dataclass, field, replace
-from functools import lru_cache
-from math import sin, cos, radians, isfinite
-from pathlib import Path
-from zipfile import ZipFile, ZIP_DEFLATED
-from xml.etree import ElementTree as ET
 import os
-import dwg
 import re
 import tempfile
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
+from math import cos, isfinite, radians, sin
+from pathlib import Path
+from xml.etree import ElementTree as ET
+from zipfile import ZIP_DEFLATED, ZipFile
+
 from defusedxml.ElementTree import fromstring
-from pyproj import CRS, Transformer, Geod
+from pyproj import CRS, Geod, Transformer
+
+import dwg
 
 ZONES = [*range(3121, 3126), *range(25391, 25396), 32650, 32651, 32652, 4326]
 GEOD = Geod(ellps="WGS84")
@@ -125,7 +127,7 @@ def adjust(shapes, east=0, north=0, angle=0, scale=1):
 
 def read_dxf(path):
     import ezdxf
-    from ezdxf import units, colors
+    from ezdxf import colors, units
 
     doc = ezdxf.readfile(path)
     model = doc.modelspace()

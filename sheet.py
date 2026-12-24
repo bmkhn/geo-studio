@@ -2,11 +2,23 @@
 
 from datetime import date
 from pathlib import Path
-from PySide6.QtCore import QRectF, QPointF, QTimer
-from PySide6.QtGui import QImage, QPolygonF, QPen
-from widgets import *
-from viewport import scale_bar, INK, TEAL, CREDIT, LAND, font
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QPolygonF
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QDialog,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QSizePolicy,
+)
+
 from studio_core import atomic
+from viewport import CREDIT, INK, LAND, TEAL, font, scale_bar
+from widgets import button, combo, label, panel, row
 
 SIZES = [
     (1085, 740),
@@ -193,7 +205,10 @@ def compose(win, w, h, only):
             win.fail("Map could not be saved. Check the filename and folder.", str(e))
 
     def clipboard():
-        QApplication.clipboard().setImage(draw())
+        try:
+            QApplication.clipboard().setImage(draw())
+        except ValueError as e:
+            return win.fail(str(e))
         warn.setText("Sheet copied to clipboard.")
 
     save = button("Export image…", export, "primary")

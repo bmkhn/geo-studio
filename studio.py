@@ -1,20 +1,51 @@
-import dwg
-import sys, json, traceback
+import json
+import sys
+import traceback
 from dataclasses import asdict, replace
 from pathlib import Path
+
 from PySide6.QtCore import (
     QObject,
-    Signal,
-    QThreadPool,
     QRunnable,
-    QTimer,
+    QSettings,
     QSignalBlocker,
-    QPointF,
+    Qt,
+    QThreadPool,
+    QTimer,
+    Signal,
 )
-from PySide6.QtGui import QBrush
-from widgets import *
-from viewport import Map, world, degrees
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QColorDialog,
+    QDialog,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QInputDialog,
+    QLineEdit,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
+    QStackedWidget,
+    QToolBar,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+import dwg
 import studio_core as core
+from viewport import Map, degrees, world
+from widgets import button, combo, icon, label, number, panel, row, theme
 
 
 def crs_options(codes):
