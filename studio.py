@@ -1,0 +1,954 @@
+import sys, json, traceback
+from dataclasses import asdict, replace
+from pathlib import Path
+from PySide6.QtCore import (
+    QObject,
+    Signal,
+    QThreadPool,
+    QRunnable,
+    QTimer,
+    QSignalBlocker,
+    QPointF,
+)
+from PySide6.QtGui import QBrush
+from widgets import *
+from viewport import Map, world, degrees
+import studio_core as core
+
+
+def crs_options(codes):
+    return [(f"{core.CRS(c).name}  ·  {c}", c) for c in codes]
+
+
+class Worker(QObject):
+    done = Signal(object, object)
+
+
+class Task(QRunnable):
+    def __init__(self, job, worker):
+        super().__init__()
+        self.job = job
+        self.worker = worker
+
+    def run(self):
+        try:
+            self.worker.done.emit(self.job(), None)
+        except Exception as e:
+            self.worker.done.emit(None, (str(e), traceback.format_exc()))
+
+
+class Studio(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Geo Studio   /   CAD & geographic conversion")
+        self.setWindowIcon(icon("logo", "#007b72"))
+        self.resize(1380, 860)
+        self.settings = QSettings()
+        self.dark = self.settings.value("night", False, type=bool)
+        theme(self.dark)
+        self.past = []
+        self.future = []
+        self.queue = []
+        self.sources = set()
+        self.reports = []
+        self.dirty = False
+        self.busy = False
+        self.placing = None
+        self.sheet_mode = False
+        self.worker = Worker()
+        self.worker.done.connect(self.finished)
+        self.map = Map()
+        self.map.online = self.settings.value("online", True, type=bool)
+        self.map.changed.connect(self.sync)
+        self.map.message.connect(self.say)
+        self.split = QSplitter()
+        self.split.setHandleWidth(3)
+        self.setCentralWidget(self.split)
+        self.left, l = panel()
+        self.left.setMinimumWidth(184)
+        self.split.addWidget(self.left)
+        self.split.addWidget(self.map)
+        self.side = QStackedWidget()
+        self.side.setMinimumWidth(263)
+        self.split.addWidget(self.side)
+        self.split.setStretchFactor(1, 1)
+        self.split.setSizes([260, 830, 290])
+        self.split.setChildrenCollapsible(False)
+        self.count = label("0")
+        l.addLayout(row(label("Objects", "head"), None, self.count))
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Filter files, layers or objects")
+        l.addWidget(self.filter)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setIndentation(14)
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.tree.itemSelectionChanged.connect(self.tree_selection)
+        self.tree.itemChanged.connect(self.check_item)
+        self.tree.itemDoubleClicked.connect(
+            lambda node, _: self.map.fit([self.map.items[i] for i in node.ids])
+        )
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self.context)
+        self.filter.textChanged.connect(self.filter_tree)
+        self.empty = label("Import DXF, KML or KMZ", "head", True)
+        self.empty.setAlignment(Qt.AlignCenter)
+        l.addSpacing(5)
+        l.addWidget(self.empty)
+        self.help = label(
+            "Drop files on the map or use Import. Each drawing keeps its own coordinate system.",
+            "muted",
+            True,
+        )
+        l.addWidget(self.help)
+        l.addWidget(self.tree, 1)
+        l.addLayout(
+            row(
+                button("Show all", lambda: self.batch("visible", True, True)),
+                button("Unlock all", lambda: self.batch("locked", False, True)),
+            )
+        )
+        l.addWidget(button("Import reports", self.report))
+        self.props, p = panel()
+        self.add_page(self.props)
+        p.addWidget(label("Inspector", "head"))
+        self.summary = label("", "muted", True)
+        self.summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        p.addWidget(self.summary)
+        self.edit = QWidget()
+        v = QVBoxLayout(self.edit)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.addLayout(
+            row(
+                button("Zoom", self.fit_selected),
+                button("Lock", lambda: self.batch("locked", True)),
+                button("Hide", lambda: self.batch("visible", False)),
+            )
+        )
+        v.addLayout(row(button("Colour", self.colour), button("Rename", self.rename)))
+        v.addWidget(label("ADJUST GEOMETRY", "section"))
+        v.addWidget(
+            label(
+                "Metres · positive rotation is counterclockwise around the selection centre.",
+                "muted",
+                True,
+            )
+        )
+        f = QFormLayout()
+        self.dx = number(-1e7, 1e7)
+        self.dy = number(-1e7, 1e7)
+        self.angle = number(-360, 360)
+        self.scale = number(0.00001, 1e5, 1, 5)
+        for text, w in zip(
+            ["East (m)", "North (m)", "Rotate (°)", "Scale ×"],
+            [self.dx, self.dy, self.angle, self.scale],
+        ):
+            f.addRow(text, w)
+        v.addLayout(f)
+        v.addWidget(button("Apply adjustment", self.apply, "primary"))
+        v.addWidget(button("Reset selected geometry", self.reset))
+        p.addWidget(self.edit)
+        p.addWidget(label("MAP VIEW", "section"))
+        self.back = combo(
+            [("Street  ·  OpenStreetMap", True), ("Offline  ·  Natural Earth", False)]
+        )
+        self.back.setCurrentIndex(0 if self.map.online else 1)
+        self.back.currentIndexChanged.connect(self.basemap)
+        p.addWidget(self.back)
+        self.go = QLineEdit()
+        self.go.setPlaceholderText("Latitude, longitude")
+        self.go.returnPressed.connect(self.locate)
+        p.addLayout(row(self.go, button("Go", self.locate)))
+        for title, key in [
+            ("Coordinate grid", "grid"),
+            ("Show original outlines", "compare"),
+        ]:
+            cb = QCheckBox(title)
+            cb.toggled.connect(lambda value, k=key: self.option(k, value))
+            p.addWidget(cb)
+        p.addStretch()
+        p.addWidget(
+            label(
+                "Visual alignment only. Check against known control points before relying on positions.",
+                "muted",
+                True,
+            )
+        )
+        self.toolbar()
+        self.status = label("")
+        self.coords = label("Latitude, longitude")
+        self.mode = label("Select")
+        self.statusBar().addWidget(self.status, 1)
+        for w in [self.mode, self.coords, label("WGS 84  ·  ↑ N")]:
+            self.statusBar().addPermanentWidget(w)
+        self.coords.setMinimumWidth(160)
+        self.map.cursorAt.connect(self.coords.setText)
+        self.map.moved.connect(self.transform)
+        self.setAcceptDrops(True)
+        self.rebuild()
+        self.say("Drag the map to pan  ·  Wheel to zoom  ·  Ctrl-click to add objects")
+
+    def add_page(self, w):
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(w)
+        self.side.addWidget(scroll)
+
+    def toolbar(self):
+        bar = QToolBar()
+        bar.setMovable(False)
+        self.addToolBar(bar)
+        self.bar = bar
+
+        def tool(name, text, fn, tip, style="flat"):
+            w = button(text, fn, style, name, tip)
+            bar.addWidget(w)
+            return w
+
+        bar.addWidget(label("Geo Studio", "brand"))
+        tool("import", "Import", self.browse, "Import drawings  ·  Ctrl+I", "primary")
+        self.out = tool(
+            "export",
+            "Export",
+            self.export,
+            "Convert all, visible or selected objects  ·  Ctrl+E",
+        )
+        tool("open", "", self.open_project, "Open workspace  ·  Ctrl+O")
+        tool("save", "", self.save_project, "Save workspace as  ·  Ctrl+S")
+        bar.addSeparator()
+        self.undo = tool("undo", "", lambda: self.history(False), "Undo  ·  Ctrl+Z")
+        self.redo = tool("redo", "", lambda: self.history(True), "Redo  ·  Ctrl+Y")
+        bar.addSeparator()
+        self.select = tool(
+            "select", "Select", lambda: self.set_move(False), "Select objects  ·  V"
+        )
+        self.move = tool(
+            "move", "Move", lambda: self.set_move(True), "Drag selected geometry  ·  M"
+        )
+        for w in [self.select, self.move]:
+            w.setCheckable(True)
+        self.select.setChecked(True)
+        tool("fit", "", self.fit, "Fit visible geometry  ·  F")
+        tool("minus", "", lambda: self.map.zoom_by(-1), "Zoom out")
+        tool("plus", "", lambda: self.map.zoom_by(1), "Zoom in")
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        bar.addWidget(spacer)
+
+        tool(
+            "left",
+            "",
+            lambda: self.left.setVisible(self.left.isHidden()),
+            "Toggle object explorer",
+        )
+        tool(
+            "right",
+            "",
+            lambda: self.side.setVisible(self.side.isHidden()),
+            "Toggle inspector",
+        )
+        tool("theme", "", self.night, "Toggle light and dark themes")
+        for key, fn in [
+            ("Ctrl+I", self.browse),
+            ("Ctrl+S", self.save_project),
+            ("Ctrl+O", self.open_project),
+            ("Ctrl+E", self.export),
+            ("Ctrl+Z", lambda: self.history(False)),
+            ("Ctrl+Y", lambda: self.history(True)),
+            ("Ctrl+A", self.select_all),
+            ("F", self.fit),
+            ("M", lambda: self.set_move(True)),
+            ("V", lambda: self.set_move(False)),
+            ("Escape", self.escape),
+        ]:
+            QShortcut(QKeySequence(key), self, activated=lambda f=fn: self.shortcut(f))
+
+    def shortcut(self, fn):
+        if (
+            self.busy
+            or self.placing
+            or self.sheet_mode
+            or isinstance(self.focusWidget(), (QLineEdit, QDoubleSpinBox))
+        ):
+            return
+        fn()
+
+    def escape(self):
+        self.map.cancel()
+        self.map.selected.clear()
+        self.sync()
+
+    def say(self, text):
+        self.status.setText(text)
+        self.status.setToolTip(text)
+
+    def fail(self, msg, detail=""):
+        box = QMessageBox(QMessageBox.Warning, "Geo Studio", msg, parent=self)
+        box.setTextFormat(Qt.PlainText)
+        if detail:
+            box.setDetailedText(detail)
+        box.exec()
+
+    def night(self):
+        self.dark = not self.dark
+        self.settings.setValue("night", self.dark)
+        theme(self.dark)
+
+    def option(self, k, value):
+        setattr(self.map, k, value)
+        self.map.update()
+
+    def basemap(self):
+        self.option("online", self.back.currentData())
+        self.settings.setValue("online", self.map.online)
+
+    def locate(self):
+        try:
+            y, x = map(float, self.go.text().split(","))
+            core.check([(x, y, 0)])
+        except Exception:
+            return self.fail(
+                "Enter latitude, then longitude. For example, 14.6, 120.98"
+            )
+        self.map.at = world(x, y)
+        self.map.zoom = 16
+        self.map.update()
+
+    def fit(self):
+        self.map.fit([s for s in self.map.items if s.visible])
+
+    def fit_selected(self):
+        self.map.fit(self.chosen())
+
+    def set_move(self, value):
+        self.map.move_mode = value
+        self.select.setChecked(not value)
+        self.move.setChecked(value)
+        self.sync()
+        self.say(
+            "Drag a selected object to move  ·  Esc cancels"
+            if value
+            else "Ctrl-click for multiple objects"
+        )
+
+    def chosen(self):
+        return [self.map.items[i] for i in sorted(self.map.selected)]
+
+    def select_all(self):
+        self.map.selected = {
+            i for i, s in enumerate(self.map.items) if s.visible and not s.locked
+        }
+        self.sync()
+
+    def snapshot(self):
+        return ([replace(s) for s in self.map.items], self.map.selected.copy())
+
+    def record(self):
+        self.past = (self.past + [self.snapshot()])[-40:]
+        self.future.clear()
+        self.dirty = True
+
+    def history(self, forward):
+        a, b = (self.future, self.past) if forward else (self.past, self.future)
+        if a:
+            b.append(self.snapshot())
+            self.map.items, self.map.selected = a.pop()
+            self.rebuild()
+            self.say("Redone" if forward else "Undone")
+
+    def rebuild(self):
+        with QSignalBlocker(self.tree):
+            self.tree.clear()
+            self.nodes = []
+            parents = {}
+            for i, s in enumerate(self.map.items):
+                parent = self.tree
+                for key, text in [
+                    (s.source, Path(s.source).name),
+                    ((s.source, s.layer), s.layer),
+                ]:
+                    if key not in parents:
+                        node = QTreeWidgetItem(parent, [text])
+                        node.ids = []
+                        node.setExpanded(True)
+                        node.setToolTip(0, str(key))
+                        parents[key] = node
+                    parent = parents[key]
+                    parent.ids.append(i)
+                node = QTreeWidgetItem(parent, [("🔒 " if s.locked else "") + s.name])
+                node.ids = [i]
+                node.setToolTip(0, s.kind + " · " + s.crs + " · " + s.name)
+                node.setCheckState(0, Qt.Checked if s.visible else Qt.Unchecked)
+                pix = QPixmap(11, 11)
+                pix.fill(QColor(s.color))
+                node.setIcon(0, QIcon(pix))
+                self.nodes.append(node)
+            for n in parents.values():
+                n.setText(0, n.text(0) + f"  ({len(n.ids)})")
+                states = {self.map.items[i].visible for i in n.ids}
+                n.setCheckState(
+                    0,
+                    Qt.PartiallyChecked
+                    if len(states) > 1
+                    else Qt.Checked
+                    if True in states
+                    else Qt.Unchecked,
+                )
+        self.filter_tree()
+        self.map.geometry_cache.clear()
+        self.sync()
+
+    def filter_tree(self):
+        key = self.filter.text().lower()
+        for i, node in enumerate(self.nodes):
+            s = self.map.items[i]
+            node.setHidden(key not in (s.name + s.layer + Path(s.source).name).lower())
+
+    def check_item(self, node, _):
+        state = node.checkState(0) == Qt.Checked
+        self.record()
+        for i in node.ids:
+            self.map.items[i].visible = state
+        QTimer.singleShot(0, self.rebuild)
+
+    def tree_selection(self):
+        self.map.selected = {i for n in self.tree.selectedItems() for i in n.ids}
+        self.sync(False)
+
+    def sync(self, from_map=True):
+        m = self.map
+        m.selected = {
+            i for i in m.selected if m.items[i].visible and not m.items[i].locked
+        }
+        if from_map:
+            with QSignalBlocker(self.tree):
+                self.tree.clearSelection()
+                for i in m.selected:
+                    self.nodes[i].setSelected(True)
+                if len(m.selected) == 1:
+                    self.tree.scrollToItem(self.nodes[next(iter(m.selected))])
+        self.empty.setVisible(not m.items)
+        self.help.setVisible(not m.items)
+        self.count.setText(str(len(m.items)))
+        self.undo.setEnabled(bool(self.past))
+        self.redo.setEnabled(bool(self.future))
+        self.out.setEnabled(bool(m.items))
+        self.edit.setVisible(bool(m.selected))
+        self.mode.setText(
+            ("Move" if m.move_mode else "Select")
+            + f"  ·  {len(m.selected)} selected    "
+        )
+        text = "Select an unlocked object on the map or in the explorer to inspect and adjust it."
+        if m.selected:
+            shapes = self.chosen()
+            text = (
+                f"{len(shapes)} objects  ·  {sum(len(s.pts) for s in shapes)} vertices"
+            )
+            if len(shapes) == 1:
+                s = shapes[0]
+                x, y, z = s.pts[0]
+                text = f"{s.name}  ·  {s.kind}\n{Path(s.source).name} / {s.layer}\n{s.crs}  ·  {len(s.pts)} vertices\nFirst  {y:.6f}, {x:.6f}  ·  Z {z:g}"
+                if len(s.pts) > 1:
+                    xs, ys, _ = zip(*s.pts)
+                    if s.kind == "POLYGON":
+                        a, d = core.GEOD.polygon_area_perimeter(xs, ys)
+                        text += f"\n{abs(a):,.2f} m²  ·  {d:,.2f} m perimeter"
+                    else:
+                        text += f"\n{core.GEOD.line_length(xs, ys):,.2f} m length"
+            self.summary.setToolTip(text)
+        self.summary.setText(text)
+        m.update()
+
+    def batch(self, prop, value, all_items=False):
+        items = self.map.items if all_items else self.chosen()
+        if items:
+            self.record()
+            for s in items:
+                setattr(s, prop, value)
+            self.rebuild()
+
+    def colour(self):
+        c = QColorDialog.getColor(QColor(self.chosen()[0].color), self)
+        if c.isValid():
+            self.batch("color", c.name())
+
+    def rename(self):
+        if len(self.chosen()) != 1:
+            return self.fail("Select one object to rename.")
+        name, ok = QInputDialog.getText(
+            self, "Rename", "Object name", text=self.chosen()[0].name
+        )
+        if ok and name.strip():
+            self.batch("name", name.strip())
+
+    def context(self, pos):
+        n = self.tree.itemAt(pos)
+        if not n:
+            return
+        menu = QMenu(self)
+        menu.addAction(
+            "Zoom to objects", lambda: self.map.fit([self.map.items[i] for i in n.ids])
+        )
+        if self.chosen():
+            menu.addAction("Select same type", self.similar)
+            menu.addAction("Hide selected", lambda: self.batch("visible", False))
+            menu.addAction("Lock selected", lambda: self.batch("locked", True))
+            menu.addAction("Reset position", self.reset)
+
+        def unlock():
+            self.record()
+            for i in n.ids:
+                self.map.items[i].locked = False
+            self.rebuild()
+
+        menu.addAction("Unlock this branch", unlock)
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def similar(self):
+        kinds = {s.kind for s in self.chosen()}
+        self.map.selected = {i for i, s in enumerate(self.map.items) if s.kind in kinds}
+        self.sync()
+
+    def transform(self, x, y, angle=0, scale=1):
+        if not self.map.selected:
+            return
+        shapes = self.chosen()
+        try:
+            pts = core.adjust(shapes, x, y, angle, scale)
+        except Exception as e:
+            return self.fail(
+                "Adjustment exceeds the map limits. Try smaller values.", str(e)
+            )
+        self.record()
+        for s, p in zip(shapes, pts):
+            s.pts = p
+        self.sync()
+        self.say(f"Adjusted {len(shapes)} objects  ·  Ctrl+Z to undo")
+
+    def apply(self):
+        if (
+            self.scale.value() != 1
+            and QMessageBox.question(
+                self,
+                "Scale geometry",
+                f"Multiply actual horizontal dimensions by {self.scale.value():g}?",
+            )
+            != QMessageBox.Yes
+        ):
+            return
+        self.transform(
+            self.dx.value(), self.dy.value(), self.angle.value(), self.scale.value()
+        )
+        for w in [self.dx, self.dy, self.angle]:
+            w.setValue(0)
+        self.scale.setValue(1)
+
+    def reset(self):
+        self.record()
+        for s in self.chosen():
+            s.pts = s.original
+        self.sync()
+        self.fit_selected()
+
+    def run(self, status, job, callback):
+        self.busy = True
+        self.bar.setEnabled(False)
+        self.split.setEnabled(False)
+        self.say(status)
+        self.callback = callback
+        QThreadPool.globalInstance().start(Task(job, self.worker))
+
+    def finished(self, result, error):
+        self.busy = False
+        self.bar.setEnabled(True)
+        self.split.setEnabled(True)
+        if error:
+            self.say("Operation stopped")
+            self.fail(
+                "Could not complete this operation. Check the file, format and destination.\n"
+                + error[0][:300],
+                error[1],
+            )
+            self.next_file()
+        else:
+            self.callback(result)
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls() and not (
+            self.busy or self.placing or self.sheet_mode
+        ):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        self.queue.extend(
+            u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()
+        )
+        self.next_file()
+
+    def browse(self):
+        self.queue.extend(
+            QFileDialog.getOpenFileNames(
+                self,
+                "Import geometry",
+                self.settings.value("dir", ""),
+                "Geometry (*.dxf *.kml *.kmz)",
+            )[0]
+        )
+        self.next_file()
+
+    def next_file(self):
+        if not self.queue:
+            return
+        path = Path(self.queue.pop(0))
+        self.settings.setValue("dir", str(path.parent))
+        self.run("Reading " + path.name + "…", lambda: core.read(path), self.loaded)
+
+    def loaded(self, d):
+        if d.shapes[0].pts:
+            self.accept_shapes(d, d.shapes)
+            return
+        self.placing = d
+        self.previous = (self.map.at, self.map.zoom)
+        self.start_panel()
+        self.map.move_mode = False
+        w, p = panel()
+        p.addWidget(label("Locate drawing", "head"))
+        a, b, c, y = core.bounds(pt for s in d.shapes for pt in s.raw)
+        choices = core.candidates(d)
+        hint = (
+            f"GEODATA suggests EPSG:{d.hint}. Verify before use."
+            if d.hint
+            else f"{len(choices)} possible Philippine placements based on extent. None verified."
+        )
+        p.addWidget(
+            label(
+                f"{Path(d.shapes[0].source).name}\n{len(d.shapes)} objects  ·  {d.units}\nX {a:,.3f} to {c:,.3f}\nY {b:,.3f} to {y:,.3f}\n\n{hint}",
+                "muted",
+                True,
+            )
+        )
+        p.addWidget(label("SOURCE COORDINATES", "section"))
+        codes = list(
+            dict.fromkeys(
+                ([d.hint] if d.hint in core.ZONES else []) + choices + core.ZONES
+            )
+        )
+        self.system = combo(
+            [("Choose to preview…", None), ("Local · centre at map", 0)]
+            + crs_options(codes)
+        )
+        p.addWidget(self.system)
+        self.factor = combo(
+            [
+                (f"Drawing units · {d.units} (×{d.factor:g})", d.factor),
+                ("Metres", 1.0),
+                ("Millimetres", 0.001),
+                ("Feet", 0.3048),
+                ("Centimetres", 0.01),
+            ]
+        )
+        p.addWidget(self.factor)
+        self.anchor = QLineEdit()
+        self.anchor.setPlaceholderText("Local centre · lat, lon")
+        p.addWidget(self.anchor)
+        self.anchor.returnPressed.connect(self.preview)
+        p.addWidget(button("Refresh at coordinates / centre", self.preview))
+        self.note = label(
+            "Choose a known system or pan to a location and choose Local. Verify the placement against reference data.",
+            "muted",
+            True,
+        )
+        p.addWidget(self.note)
+        self.confirm = button("Confirm placement", self.confirm_dxf, "primary")
+        self.confirm.setEnabled(False)
+        p.addWidget(self.confirm)
+        p.addWidget(button("Skip drawing", self.skip))
+        p.addStretch()
+        self.system.currentIndexChanged.connect(self.preview)
+        self.factor.currentIndexChanged.connect(self.preview)
+        self.anchor.textEdited.connect(lambda: self.confirm.setEnabled(False))
+        self.add_page(w)
+        self.side.setCurrentIndex(1)
+        self.say("Choose how to interpret source coordinates")
+
+    def start_panel(self):
+        self.side.show()
+        self.bar.setDisabled(True)
+        self.left.setDisabled(True)
+
+    def end_panel(self):
+        child = self.side.widget(1)
+        self.side.removeWidget(child)
+        child.deleteLater()
+        self.bar.setEnabled(True)
+        self.left.setEnabled(True)
+        self.map.move_mode = self.move.isChecked()
+        self.map.preview = []
+        self.map.frame = None
+        self.placing = None
+        self.sheet_mode = False
+        self.map.update()
+
+    def preview(self):
+        code = self.system.currentData()
+        self.map.preview = []
+        self.map.update()
+        self.confirm.setEnabled(False)
+        self.factor.setEnabled(code != 4326)
+        self.anchor.setEnabled(code == 0)
+        if code is None:
+            return
+        try:
+            anchor = None
+            if code == 0:
+                anchor = degrees(self.map.at)
+                if self.anchor.text().strip():
+                    lat, lon = map(float, self.anchor.text().split(","))
+                    core.check([(lon, lat, 0)])
+                    anchor = (lon, lat)
+            shapes = core.place(
+                self.placing,
+                code,
+                1 if code == 4326 else self.factor.currentData(),
+                anchor,
+            )
+            x, y = core.center(p for s in shapes for p in s.pts)
+            region = (
+                "Within Philippine bounds"
+                if core.inside(x, y)
+                else "Outside Philippine bounds"
+            )
+            self.note.setText(
+                f"{region} · centre {y:.6f}, {x:.6f}\nVerify the zone and units. Local placement is approximate."
+            )
+            self.map.preview = shapes
+            self.map.fit(shapes)
+            self.confirm.setEnabled(True)
+        except Exception:
+            self.note.setText(
+                "Invalid placement. Check units, zone or local latitude and longitude."
+            )
+
+    def confirm_dxf(self):
+        d, shapes = self.placing, self.map.preview
+        self.end_panel()
+        self.accept_shapes(d, shapes)
+
+    def skip(self):
+        self.map.at, self.map.zoom = self.previous
+        self.end_panel()
+        self.say("Skipped drawing")
+        self.next_file()
+
+    def accept_shapes(self, d, shapes):
+        self.record()
+        start = len(self.map.items)
+        self.map.items.extend(shapes)
+        self.map.selected = set(range(start, start + len(shapes)))
+        self.sources.add(shapes[0].source)
+        name = Path(shapes[0].source).name
+        title = f"{name} · {len(shapes)} objects · {shapes[0].crs}"
+        if any(not core.inside(*pt[:2]) for s in shapes for pt in s.pts):
+            d.issues.append("Includes coordinates outside Philippine bounds.")
+        self.reports.append("\n".join([title] + d.issues))
+        self.rebuild()
+        self.map.fit(shapes)
+        self.say(title + "  ·  See import reports")
+        if len(d.issues) > 1:
+            self.fail(
+                title
+                + "\n"
+                + "\n".join(d.issues[:4])
+                + "\nSee Import reports for details.",
+                self.reports[-1],
+            )
+        self.next_file()
+
+    def report(self):
+        box = QDialog(self)
+        box.setWindowTitle("Import reports")
+        box.resize(620, 410)
+        b = QVBoxLayout(box)
+        t = QPlainTextEdit()
+        t.setReadOnly(True)
+        t.setPlainText("\n\n".join(self.reports) or "No imports yet.")
+        b.addWidget(t)
+        box.exec()
+
+    def export(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Export geometry")
+        dlg.setMinimumWidth(408)
+        b = QVBoxLayout(dlg)
+        b.addWidget(label("Convert geometry", "head"))
+        scope = combo(
+            [
+                ("All objects", "all"),
+                ("Visible objects", "visible"),
+                (f"Selected objects ({len(self.chosen())})", "selected"),
+            ]
+        )
+        fmt = combo([(s.upper(), s) for s in ["kmz", "kml", "dxf"]])
+        fmt.setCurrentText(self.settings.value("format", "KMZ"))
+        zone = combo(crs_options(core.ZONES[:-1]))
+        zone.setCurrentIndex(
+            max(0, zone.findData(self.settings.value("zone", 32651, type=int)))
+        )
+        for title, w in [
+            ("INCLUDE", scope),
+            ("FORMAT", fmt),
+            ("DXF GRID · METRES", zone),
+        ]:
+            b.addWidget(label(title, "section"))
+            b.addWidget(w)
+        info = label("", "muted", True)
+        b.addWidget(info)
+
+        def refresh():
+            dxf = fmt.currentData() == "dxf"
+            zone.setEnabled(dxf)
+            info.setText(
+                (
+                    "DXF 2018 · verify the destination zone. Layer names may be sanitized. Names, folders, fills, widths, locks and visibility do not transfer. Record the grid separately."
+                    if dxf
+                    else "WGS 84 · Text becomes named points. Styles are simplified and nonzero heights treated as absolute metres."
+                )
+                + "\n\nCurves remain segmented. No vertical datum conversion. Check Import reports for omissions."
+            )
+
+        refresh()
+        fmt.currentIndexChanged.connect(refresh)
+        b.addWidget(button("Choose destination…", dlg.accept, "primary"))
+        if not dlg.exec():
+            return
+        items = self.map.items
+        if scope.currentData() == "visible":
+            items = [s for s in items if s.visible]
+        if scope.currentData() == "selected":
+            items = self.chosen()
+        if not items:
+            return self.fail("There are no objects in that selection.")
+        ext = fmt.currentData()
+        code = zone.currentData()
+        first = Path(items[0].source)
+        path = QFileDialog.getSaveFileName(
+            self,
+            "Export",
+            str(first.with_name(first.stem + "-converted." + ext)),
+            f"{ext.upper()} (*.{ext})",
+        )[0]
+        if not path:
+            return
+        if Path(path).suffix.lower() != "." + ext:
+            return self.fail("Use the selected file extension.")
+        self.settings.setValue("format", fmt.currentText())
+        self.settings.setValue("zone", code)
+        crs = code if ext == "dxf" else 4326
+
+        def done(_):
+            self.say(f"Exported {len(items)} objects  ·  EPSG:{crs}  ·  {path}")
+            QMessageBox.information(
+                self,
+                "Export complete",
+                f"{len(items)} objects  ·  {ext.upper()}  ·  EPSG:{crs}\n{path}\n\n"
+                + info.text(),
+            )
+
+        self.run(
+            "Writing output…",
+            lambda: core.export(path, items, code, self.sources),
+            done,
+        )
+
+    def save_project(self):
+        path = QFileDialog.getSaveFileName(
+            self,
+            "Save editable workspace",
+            "Workspace.geostudio",
+            "Workspace (*.geostudio)",
+        )[0]
+        if not path:
+            return
+        if Path(path).suffix.lower() != ".geostudio":
+            return self.fail("Use the .geostudio extension.")
+        m = self.map
+        try:
+            data = json.dumps(
+                dict(
+                    version=1,
+                    items=[asdict(s) for s in m.items],
+                    at=degrees(m.at),
+                    zoom=m.zoom,
+                    reports=self.reports,
+                    sources=list(self.sources),
+                ),
+                allow_nan=False,
+            )
+            core.atomic(
+                path, lambda tmp: tmp.write_text(data, encoding="utf8"), self.sources
+            )
+            self.dirty = False
+            self.say("Saved " + path)
+        except Exception as e:
+            self.fail("Workspace could not be saved.", str(e))
+
+    def discard(self):
+        return (
+            not self.dirty
+            or QMessageBox.question(
+                self,
+                "Unsaved workspace",
+                "Discard unsaved workspace changes?",
+                QMessageBox.Discard | QMessageBox.Cancel,
+                QMessageBox.Cancel,
+            )
+            == QMessageBox.Discard
+        )
+
+    def open_project(self):
+        path = QFileDialog.getOpenFileName(
+            self, "Open workspace", "", "Workspace (*.geostudio)"
+        )[0]
+        if not path or not self.discard():
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf8"))
+            if data["version"] != 1:
+                raise ValueError("Unsupported version")
+            items = [core.Shape(**s) for s in data["items"]]
+            for s in items:
+                for pts in [s.original, s.pts]:
+                    core.validate(s.kind, [tuple(p) for p in core.check(pts)])
+            at = world(*data["at"])
+            zoom = min(24, max(1, float(data["zoom"])))
+            sources = set(data["sources"]) | {s.source for s in items}
+            reports = list(data["reports"])
+        except Exception as e:
+            return self.fail("Choose a valid Geo Studio workspace.", str(e))
+        self.sources, self.reports = sources, reports
+        self.map.items, self.map.at, self.map.zoom = items, at, zoom
+        self.map.selected.clear()
+        self.past.clear()
+        self.future.clear()
+        self.dirty = False
+        self.rebuild()
+        self.say("Opened " + path)
+
+    def closeEvent(self, e):
+        if self.busy or not self.discard():
+            e.ignore()
+
+def main():
+    app = QApplication(sys.argv)
+    app.setOrganizationName("StandaloneTool")
+    app.setApplicationName("Geo Studio")
+    app.setStyle("Fusion")
+    win = Studio()
+    win.showMaximized()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
+
