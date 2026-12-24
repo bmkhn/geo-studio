@@ -25,8 +25,12 @@ DWG depends on the installed console and its licence. CAD re-export builds a new
 ## Next
 
 1. Test representative real drawings and independent PRS92/Luzon control, KML display in Earth Pro, blocks, holes, elevation and unit overrides. Improve cached drawing and drag performance.
-2. Add snapping, reference alignment, vertex editing, groups, advanced selection, custom grids and explicit reassignment with edit safeguards.
+2. Add snapping, reference alignment, advanced vertex editing, groups, advanced selection, custom grids and explicit reassignment with edit safeguards.
 3. Evaluate higher-resolution satellite and hybrid providers, then extend sheet layout, annotations, legends, custom dimensions and PDF. Add autosave, batch tools, cancellation and packaging with dependency licence review.
 Final verification passed Ruff, pip check and the native entry-point smoke test. Worker and per-entity CAD exceptions are reported separately.
 
 Drawing update · Run .venv\Scripts\python smoke_drawing.py. Passed placemark, polygon, path, two-corner embedded image, distance, flat folder moves, collapsed checkbox state, capture fit and workspace reopening. Folder organization is workspace-only. No nested custom folders, image georeferencing or vector image export.
+
+## Regional editing update
+
+Philippines / Palawan view bounds and optional Shortbread vector layers plus Terrarium hillshade. No exact political mask or 3D terrain. Tiles are view-driven, decoded in background workers and cached. Local land rendering now retains 55 regional polygons instead of 1,421 worldwide. No measured startup speedup claimed. Six overlay tiles rendered in a Manila viewport. Run Setup.cmd for new environments (mapbox-vector-tile and Shapely). Run smoke_vertices.py in addition to earlier tests. It checks regional limits, native right-click actions, vertex insert/remove, multi-drag, transforms, undo and property editing. Vertex editing applies to one object at a time. Remaining priorities include snapping and exact reference alignment.

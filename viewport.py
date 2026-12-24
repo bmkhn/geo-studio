@@ -1,5 +1,9 @@
 import base64
 
+from PySide6.QtCore import QThreadPool
+
+import layers
+
 """North-up Web Mercator viewport. Metric editing lives in studio_core."""
 
 import gzip
@@ -93,6 +97,8 @@ def tile_url(key):
 class Tiles:
     def __init__(self, view):
         self.view = view
+        self.result = layers.Result(view)
+        self.result.ready.connect(self.rendered)
         self.net = QNetworkAccessManager(view)
         self.cache = (
             Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation))
@@ -112,10 +118,26 @@ class Tiles:
         if len(self.memory) > 256:
             self.memory.popitem(last=False)
 
+    def rendered(self, key, image):
+        self.pending.discard(key)
+        if image is not None:
+            self.put(key, image if key.startswith("v") else QPixmap.fromImage(image))
+        else:
+            self.failed[key] = time.time() + 60
+        self.view.update()
+        self.fetch()
+
+    def raw(self, key):
+        return self.cache / (
+            "osm_" + key.split("_", 1)[1] if key.startswith("v") else key
+        )
+
     def get(self, key):
         if key in self.memory:
             self.memory.move_to_end(key)
             return self.memory[key]
+        if key.startswith(("v", "relief")):
+            return None
         path = self.cache / key
         if path.exists() and time.time() - path.stat().st_mtime < 7 * 86400:
             pix = QPixmap(str(path))
@@ -133,7 +155,16 @@ class Tiles:
                 or self.failed.get(key, 0) > time.time()
             ):
                 continue
-            req = QNetworkRequest(QUrl(tile_url(key)))
+            overlay = key.startswith(("v", "relief"))
+            if overlay:
+                path = self.raw(key)
+                if path.exists() and time.time() - path.stat().st_mtime < 604800:
+                    self.pending.add(key)
+                    QThreadPool.globalInstance().start(
+                        layers.Render(key, path.read_bytes(), self.result)
+                    )
+                    continue
+            req = QNetworkRequest(QUrl(layers.url(key) if overlay else tile_url(key)))
             req.setRawHeader(
                 b"User-Agent",
                 b"GeoStudio/0.1 (+https://github.com/bmkhn/geo-studio)",
@@ -144,6 +175,12 @@ class Tiles:
             reply.finished.connect(lambda k=key, r=reply: self.complete(k, r))
 
     def complete(self, key, reply):
+        if key.startswith(("v", "relief")) and not reply.error().value:
+            data = bytes(reply.readAll())
+            reply.deleteLater()
+            self.raw(key).write_bytes(data)
+            QThreadPool.globalInstance().start(layers.Render(key, data, self.result))
+            return
         self.pending.remove(key)
         pix = QPixmap()
         if pix.loadFromData(reply.readAll(), "PNG"):
@@ -167,11 +204,14 @@ class Map(QWidget):
         self.setMouseTracking(True)
         self.setMinimumSize(310, 300)
         self.setFocusPolicy(Qt.StrongFocus)
+        self.layers = set()
+        self.region = "Philippines"
         self.at = world(122, 12.7)
         self.zoom = 6.0
         self.tiles = Tiles(self)
         self.online = True
         self.satellite = False
+        self.editor = None
         self.sketch = None
         self.images = {}
         self.grid = False
@@ -190,11 +230,53 @@ class Map(QWidget):
         self.loaded = False
         QTimer.singleShot(0, self.load_land)
 
+    def limits(self):
+        a, b, c, d = layers.AREAS[self.region]
+        return QRectF(world(a, d), world(c, b))
+
+    def constrain(self):
+        r = self.limits()
+        self.zoom = max(
+            self.zoom,
+            math.log2(
+                0.83 * min(self.width() / r.width(), self.height() / r.height()) / 256
+            ),
+        )
+        self.at = QPointF(
+            max(r.left(), min(r.right(), self.at.x())),
+            max(r.top(), min(r.bottom(), self.at.y())),
+        )
+
+        if self.frame:
+            f = self.frame
+            self.zoom = max(
+                self.zoom,
+                math.log2(
+                    1.03 * max(f.width() / r.width(), f.height() / r.height()) / 256
+                ),
+            )
+            first = (f.topLeft() - self.middle()) / self.size_px
+            last = (f.bottomRight() - self.middle()) / self.size_px
+            self.at = QPointF(
+                max(r.left() - first.x(), min(r.right() - last.x(), self.at.x())),
+                max(r.top() - first.y(), min(r.bottom() - last.y(), self.at.y())),
+            )
+
+    def extra_credit(self):
+        return (
+            [CREDIT]
+            if self.layers & {0, 1, 2} and (self.satellite or not self.online)
+            else []
+        ) + (["Relief · Mapzen / NASA SRTM / NOAA"] if 3 in self.layers else [])
+
     def load_land(self):
         data = json.loads(
             gzip.decompress(Path(__file__).with_name("land.geojson.gz").read_bytes())
         )
         for item in data["features"]:
+            a, b, c, d = item["bbox"]
+            if c < 115 or a > 128 or d < 4 or b > 22:
+                continue
             g = item["geometry"]
             for rings in (
                 [g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"]
@@ -223,6 +305,11 @@ class Map(QWidget):
             return
         a, b, c, d = bounds(p for s in items for p in s.pts)
         lo, hi = world(a, d), world(c, b)
+        if not self.limits().intersects(
+            QRectF(lo, hi).adjusted(-1e-9, -1e-9, 1e-9, 1e-9)
+        ):
+            self.message.emit("Outside " + self.region + " · check the grid or region")
+            return
         self.at = (lo + hi) / 2
         r = self.frame or QRectF(self.rect())
         self.zoom = max(
@@ -257,6 +344,11 @@ class Map(QWidget):
         w = min(self.width() * 0.76, self.height() * 0.74 * ratio)
         self.frame = QRectF(0, 0, w, w / ratio)
         self.frame.moveCenter(self.middle())
+        r = self.limits()
+        self.zoom = max(
+            self.zoom,
+            math.log2(1.03 * max(w / r.width(), w / ratio / r.height()) / 256),
+        )
         self.update()
 
     def resizeEvent(self, event):
@@ -273,7 +365,7 @@ class Map(QWidget):
 
     def background(self, p, region, sheet):
         tr = self.projection()
-        extent = tr.inverted()[0].mapRect(region)
+        extent = tr.inverted()[0].mapRect(region).intersected(self.limits())
         p.fillRect(region, QColor("#bcdce7"))
         p.setPen(QPen(QColor("#8bb5bc"), 0.9))
         p.setBrush(QColor("#f3f1e6"))
@@ -306,6 +398,7 @@ class Map(QWidget):
                         )
                     else:
                         self.missing = True
+        layers.paint(self, p, extent, tr, keys)
         if not sheet and keys != self.tiles.active:
             self.tiles.active = keys
             self.tiles.timer.start(180)
@@ -390,9 +483,14 @@ class Map(QWidget):
 
     def draw(self, p, region, sheet=False, only=False):
         p.save()
-        p.setClipRect(region)
+        self.constrain()
+        area = self.projection().mapRect(self.limits())
+        p.fillRect(region, QColor("#dde6eb"))
+        p.setClipRect(region.intersected(area))
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         self.background(p, region, sheet)
+        if sheet and not area.contains(region):
+            self.missing = True
         if not sheet:
             self.hits = {}
         if len(self.geometry_cache) > len(self.items) * 3 + 100:
@@ -408,6 +506,8 @@ class Map(QWidget):
             if not sheet and not s.locked:
                 self.hits[i] = path
         if not sheet:
+            if self.editor:
+                self.editor.paint(p)
             if self.sketch:
                 self.sketch.paint(p)
             for s in self.preview:
@@ -452,6 +552,15 @@ class Map(QWidget):
         )
         p.setPen(QColor(INK))
         p.drawText(QPointF(self.width() - w + 5, self.height() - 5), credit)
+        for idx, text in enumerate(self.extra_credit()):
+            badge(
+                p,
+                self.width() - p.fontMetrics().horizontalAdvance(text) - 65,
+                self.height() - 50 - idx * 28,
+                text,
+            )
+        if 1 in self.layers and self.zoom < 14:
+            badge(p, 12, 89, "Zoom to 14 for places of interest")
         if self.missing:
             badge(
                 p,
@@ -463,7 +572,7 @@ class Map(QWidget):
                 INK,
                 "white",
             )
-        elif not self.online:
+        elif not self.online and not self.layers:
             badge(p, 12, 12, "Regional outlines · no street detail")
         if self.satellite and not self.missing:
             badge(p, 12, 12, "2021 · 10 m · Gaps use regional outlines")
@@ -489,7 +598,9 @@ class Map(QWidget):
         self.drag = "pan"
         if e.button() != Qt.LeftButton:
             return
-        if self.preview:
+        if self.preview or not self.limits().contains(
+            self.projection().inverted()[0].map(pos)
+        ):
             return
         if self.frame:
             self.before = QRectF(self.frame)
@@ -501,6 +612,9 @@ class Map(QWidget):
         if self.sketch and self.sketch.mode:
             self.drag = None
             self.sketch.click(pos)
+            return
+        if self.editor and self.editor.index is not None:
+            self.editor.press(e)
             return
         i = self.hit(pos)
         if i is None:
@@ -517,7 +631,7 @@ class Map(QWidget):
     def mouseMoveEvent(self, e):
         pos = e.position()
         x, y = self.coord(pos)
-        self.cursorAt.emit(f"{y:.6f}°,  {x:.6f}°")
+        self.cursorAt.emit(f"{y:.6f}°,  {x:.6f}°  ·  Z{int(self.zoom)}")
         if not self.drag:
             if self.frame:
                 self.setCursor(
@@ -531,7 +645,9 @@ class Map(QWidget):
                 self.setCursor(Qt.SizeAllCursor if self.move_mode else Qt.ArrowCursor)
             return
         delta = pos - self.start
-        if self.drag == "move":
+        if self.drag == "vertex":
+            self.editor.drag(pos)
+        elif self.drag == "move":
             az, _, dist = GEOD.inv(*self.coord(self.start), x, y)
             self.shift = (
                 dist * math.sin(math.radians(az)),
@@ -568,7 +684,20 @@ class Map(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, e):
-        if self.drag == "move" and self.ghost:
+        if (
+            e.button() == Qt.RightButton
+            and self.drag == "pan"
+            and (e.position() - self.start).manhattanLength() < 4
+            and self.editor
+            and self.projection().mapRect(self.limits()).contains(e.position())
+            and not (self.frame or self.preview or self.sketch.mode)
+        ):
+            self.cancel()
+            self.editor.menu(e.position())
+            return
+        if self.drag == "vertex" and self.ghost:
+            self.editor.commit(self.ghost[self.editor.index])
+        elif self.drag == "move" and self.ghost:
             self.moved.emit(*self.shift)
         elif (
             self.drag == "canvas" and (e.position() - self.start).manhattanLength() < 3

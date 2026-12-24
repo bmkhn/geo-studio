@@ -2,3 +2,5 @@ PySide6-Essentials>=6.10,<7
 ezdxf>=1.4,<2
 pyproj>=3.7,<4
 defusedxml==0.7.1
+mapbox-vector-tile>=2.3,<3
+shapely>=2,<3

@@ -43,8 +43,10 @@ from PySide6.QtWidgets import (
 )
 
 import dwg
+import layers
 import studio_core as core
 from sketch import Sketch
+from vertices import Editor
 from viewport import Map, degrees, world
 from widgets import button, combo, icon, label, number, panel, row, theme
 
@@ -147,6 +149,7 @@ class Studio(QMainWindow):
         )
         l.addWidget(self.help)
         l.addWidget(self.tree, 1)
+        layers.install(self, l)
         l.addLayout(
             row(
                 button("Show all", lambda: self.batch("visible", True, True)),
@@ -227,6 +230,7 @@ class Studio(QMainWindow):
         )
         self.toolbar()
         self.sketch = Sketch(self)
+        self.editor = Editor(self)
         self.status = label("")
         self.coords = label("Latitude, longitude")
         self.mode = label("Select")
@@ -333,6 +337,10 @@ class Studio(QMainWindow):
         fn()
 
     def escape(self):
+        if self.editor.index is not None:
+            self.editor.stop()
+            self.sync()
+            return
         if self.sketch.mode:
             self.sketch.stop()
             self.say("Drawing cancelled")
@@ -377,6 +385,8 @@ class Studio(QMainWindow):
             return self.fail(
                 "Enter latitude, then longitude. For example, 14.6, 120.98"
             )
+        if not self.map.limits().contains(world(x, y)):
+            return self.fail("Coordinates outside " + self.map.region)
         self.map.at = world(x, y)
         self.map.zoom = 16
         self.map.update()
@@ -388,6 +398,7 @@ class Studio(QMainWindow):
         self.map.fit(self.chosen())
 
     def set_move(self, value):
+        self.editor.stop()
         self.sketch.stop()
         if value and not self.map.items:
             return
@@ -459,6 +470,7 @@ class Studio(QMainWindow):
             self.say("Redone" if forward else "Undone")
 
     def rebuild(self):
+        self.editor.stop()
         with QSignalBlocker(self.tree):
             scroll = self.tree.verticalScrollBar().value()
             for key, node in getattr(self, "branches", {}).items():
@@ -546,6 +558,7 @@ class Studio(QMainWindow):
                 for i in m.selected:
                     self.nodes[i].setSelected(True)
 
+        self.editor.sync()
         self.sketch.fit.setEnabled(bool(m.selected))
         self.empty.setVisible(not m.items and not self.folders)
         self.help.setVisible(not m.items and not self.folders)
@@ -607,6 +620,11 @@ class Studio(QMainWindow):
         if not n:
             return
         menu = QMenu(self)
+        if len(n.ids) == 1:
+            self.map.selected = set(n.ids)
+            self.sync()
+            if self.chosen():
+                self.editor.actions(menu)
         menu.addAction(
             "Zoom to objects", lambda: self.map.fit([self.map.items[i] for i in n.ids])
         )
@@ -632,6 +650,16 @@ class Studio(QMainWindow):
 
     def transform(self, x, y, angle=0, scale=1):
         if not self.map.selected:
+            return
+        if self.editor.index is not None:
+            if not self.editor.ids:
+                return self.fail(
+                    "Select vertices first or leave vertex mode to adjust the whole object."
+                )
+            try:
+                self.editor.commit(self.editor.transformed(x, y, angle, scale))
+            except (RuntimeError, ValueError, ArithmeticError) as e:
+                self.fail("Invalid vertex adjustment.", str(e))
             return
         shapes = self.chosen()
         try:
@@ -665,6 +693,7 @@ class Studio(QMainWindow):
         self.scale.setValue(1)
 
     def reset(self):
+        self.editor.stop()
         self.record()
         for s in self.chosen():
             s.pts = s.original
@@ -805,6 +834,7 @@ class Studio(QMainWindow):
         self.say("Choose how to interpret source coordinates")
 
     def start_panel(self):
+        self.editor.stop()
         self.sketch.stop()
         self.side.show()
         self.bar.setDisabled(True)
@@ -892,6 +922,10 @@ class Studio(QMainWindow):
         self.reports.append("\n".join([title] + d.issues))
         self.rebuild()
         self.map.fit(shapes)
+        if not any(
+            self.map.limits().contains(world(*pt)) for s in shapes for pt in s.pts
+        ):
+            title = "Outside " + self.map.region + " · " + title
         self.say(title + "  ·  See import reports")
         if len(d.issues) > 1:
             self.fail(

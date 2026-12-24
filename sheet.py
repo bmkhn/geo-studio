@@ -85,11 +85,12 @@ def render(m, w, h, fields, only):
                 "Sentinel data (2021) processed by ESA WorldCover consortium\n"
                 "CC BY 4.0 · Regional fallback: Natural Earth"
             )
+        source = "\n".join([source, *m.extra_credit()])
         width = (
             max(p.fontMetrics().horizontalAdvance(line) for line in source.splitlines())
             + 16 * u
         )
-        ch = (52 if m.satellite else 22) * u
+        ch = (7 + 15 * len(source.splitlines())) * u
         credit = QRectF(mw - width, h - ch, width, ch)
         p.fillRect(credit, Qt.white)
         p.setPen(QColor(INK))
